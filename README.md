@@ -19,7 +19,7 @@ It communicates with your watch through **Suuntolink's** built-in `SDSApplicatio
 ## Installation
 
 ```bash
-git clone https://github.com/you/suunto-ambit-import-gpx
+git clone https://github.com/almog/suunto-ambit-import-gpx
 cd suunto-ambit-import-gpx
 uv sync        # creates .venv, installs dependencies, and registers the ambit-gpx command
 ```
