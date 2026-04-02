@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""
+ambit-gpx — manage routes on a Suunto Ambit3 Peak watch.
+
+Uses Suuntolink's SDSApplicationServer as the USB proxy, so the watch must
+be connected (which auto-starts SDSApplicationServer via a macOS LaunchAgent).
+
+Commands:
+  list              Show all routes stored on the watch
+  import <file.gpx> Upload a GPX file as a new route
+  export <id>       Download a route from the watch to a GPX file
+  export --all      Download all routes to a directory
+  delete <id>       Delete a route from the watch
+"""
+
+import json
+import os
+import sys
+
+import click
+
+from gpx_convert import build_sds_payload, gpx_to_route_points, route_points_to_gpx
+from sds_client import SDSClient, connect
+
+# ---------------------------------------------------------------------------
+# Local route name cache
+# Stores {serial: {route_id_str: name}} so we can re-POST routes with their
+# original names when deleting (the SDS GET response omits route names).
+# ---------------------------------------------------------------------------
+
+CACHE_PATH = os.path.expanduser("~/.ambit-gpx/routes.json")
+
+
+def _load_cache() -> dict:
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _save_cache(cache: dict):
+    os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+    with open(CACHE_PATH, "w", encoding="utf-8") as f:
+        json.dump(cache, f, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Shared context
+# ---------------------------------------------------------------------------
+
+def _get_client_and_serial(ctx) -> tuple[SDSClient, str]:
+    """Open connection and return (client, serial). Prints errors and exits."""
+    try:
+        client, port = connect(auto_start=True)
+    except RuntimeError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+
+    resp = client.get_devices()
+    if resp.get("Status") != 200:
+        click.echo("Error: could not reach connected devices.", err=True)
+        client.close()
+        sys.exit(1)
+
+    b = resp.get("Body") or {}
+    serials = b.get("Devices", [])
+    if not serials:
+        click.echo(
+            "Error: no watch connected. Plug in your Ambit3 Peak and try again.",
+            err=True,
+        )
+        client.close()
+        sys.exit(1)
+
+    serial = serials[0]
+    return client, serial
+
+
+# ---------------------------------------------------------------------------
+# CLI group
+# ---------------------------------------------------------------------------
+
+@click.group()
+def cli():
+    """Manage GPS routes on a Suunto Ambit3 Peak watch."""
+
+
+# ---------------------------------------------------------------------------
+# list
+# ---------------------------------------------------------------------------
+
+@cli.command("list")
+def cmd_list():
+    """List all routes currently stored on the watch."""
+    client, serial = _get_client_and_serial(None)
+    try:
+        resp = client.get_route_list(serial)
+        if resp.get("Status") != 200:
+            click.echo(f"Error: failed to list routes (status {resp.get('Status')})", err=True)
+            sys.exit(1)
+
+        ids = (resp.get("Body") or {}).get("Content", {}).get("ids") or []
+        if not ids:
+            click.echo("No routes on watch.")
+            return
+
+        cache = _load_cache().get(serial, {})
+        click.echo(f"{'ID':<6} {'Points':<8} {'Name'}")
+        click.echo("-" * 40)
+        for rid in ids:
+            r = client.get_route(serial, rid)
+            pts = len((r.get("Body") or {}).get("RoutePoints") or []) if r.get("Status") == 200 else "?"
+            name = cache.get(str(rid), "")
+            click.echo(f"{str(rid):<6} {str(pts):<8} {name}")
+    finally:
+        client.close()
+
+
+# ---------------------------------------------------------------------------
+# import
+# ---------------------------------------------------------------------------
+
+@cli.command("import")
+@click.argument("gpx_file", type=click.Path(exists=True))
+@click.option("--name", "-n", default=None, help="Override route name (default: GPX filename stem)")
+def cmd_import(gpx_file, name):
+    """Import a GPX file as a new route on the watch."""
+    try:
+        route_name, points = gpx_to_route_points(gpx_file, name)
+    except Exception as e:
+        click.echo(f"Error reading GPX: {e}", err=True)
+        sys.exit(1)
+
+    click.echo(f"Importing '{route_name}' ({len(points)} points)...")
+
+    if len(points) > 1000:
+        click.echo(f"  Warning: {len(points)} points — will be simplified to 1000", err=True)
+
+    client, serial = _get_client_and_serial(None)
+    try:
+        existing_ids = set(
+            (client.get_route_list(serial).get("Body") or {})
+            .get("Content", {})
+            .get("ids") or []
+        )
+        # Pick the lowest positive integer not already in use
+        new_id = 1
+        while new_id in existing_ids:
+            new_id += 1
+        if len(existing_ids) >= 50:
+            click.echo("Error: watch already has 50 routes (maximum).", err=True)
+            sys.exit(1)
+
+        payload = build_sds_payload(route_name, points, route_id=new_id)
+        resp = client.put_route(serial, payload)
+    finally:
+        client.close()
+
+    if resp.get("Status") == 200:
+        # Save name to local cache so delete can re-POST with correct name
+        cache = _load_cache()
+        cache.setdefault(serial, {})[str(new_id)] = route_name
+        _save_cache(cache)
+        click.echo(f"Done. '{route_name}' uploaded as route {new_id}.")
+    else:
+        click.echo(f"Error: upload failed (status {resp.get('Status')})", err=True)
+        body = resp.get("Body")
+        if body:
+            click.echo(json.dumps(body, indent=2), err=True)
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# export
+# ---------------------------------------------------------------------------
+
+@cli.command("export")
+@click.argument("route_id", required=False, default=None)
+@click.argument("output", type=click.Path(), default=None, required=False)
+@click.option("--all", "export_all", is_flag=True, help="Export all routes to a directory")
+@click.option("--dir", "out_dir", default=".", show_default=True, help="Output directory (with --all)")
+def cmd_export(route_id, output, export_all, out_dir):
+    """
+    Download a route from the watch to a GPX file.
+
+    ROUTE_ID  Numeric ID shown by 'ambit-gpx list' (omit with --all)
+    OUTPUT    Output .gpx filename (default: route_<id>.gpx)
+    """
+    if not export_all and route_id is None:
+        click.echo("Error: provide a ROUTE_ID or use --all.", err=True)
+        sys.exit(1)
+
+    client, serial = _get_client_and_serial(None)
+    try:
+        if export_all:
+            ids = (client.get_route_list(serial).get("Body") or {}).get("Content", {}).get("ids") or []
+            if not ids:
+                click.echo("No routes on watch.")
+                return
+            os.makedirs(out_dir, exist_ok=True)
+            for rid in ids:
+                _export_one(client, serial, rid, out_dir=out_dir)
+        else:
+            _export_one(client, serial, route_id, output=output)
+    finally:
+        client.close()
+
+
+def _export_one(client: SDSClient, serial: str, route_id, output=None, out_dir="."):
+    resp = client.get_route(serial, route_id)
+    if resp.get("Status") != 200:
+        click.echo(f"Error: could not fetch route {route_id} (status {resp.get('Status')})", err=True)
+        return
+
+    body = resp.get("Body") or {}
+    points = body.get("RoutePoints") or []
+    name = f"route_{route_id}"
+
+    gpx_str = route_points_to_gpx(name, points)
+
+    if output is None:
+        safe_name = "".join(c if c.isalnum() or c in " _-" else "_" for c in name).strip()
+        output = os.path.join(out_dir, f"{safe_name}.gpx")
+
+    with open(output, "w", encoding="utf-8") as f:
+        f.write(gpx_str)
+    click.echo(f"Saved '{name}' → {output} ({len(points)} points)")
+
+
+# ---------------------------------------------------------------------------
+# delete
+# ---------------------------------------------------------------------------
+
+@cli.command("delete")
+@click.argument("route_id", required=False)
+@click.option("--all", "delete_all", is_flag=True, help="Delete ALL routes from the watch")
+def cmd_delete(route_id, delete_all):
+    """
+    Delete a route from the watch.
+
+    ROUTE_ID  Numeric ID shown by 'ambit-gpx list' (omit with --all)
+    """
+    if not delete_all and route_id is None:
+        click.echo("Error: provide a ROUTE_ID or use --all.", err=True)
+        sys.exit(1)
+
+    client, serial = _get_client_and_serial(None)
+    try:
+        existing_ids = set(
+            (client.get_route_list(serial).get("Body") or {})
+            .get("Content", {}).get("ids") or []
+        )
+
+        if delete_all:
+            ids_to_delete = list(existing_ids)
+        else:
+            route_id = int(route_id)
+            if route_id not in existing_ids:
+                click.echo(f"Error: route {route_id} not found on watch.", err=True)
+                sys.exit(1)
+            ids_to_delete = [route_id]
+
+        for rid in ids_to_delete:
+            _delete_one(client, serial, rid, existing_ids)
+            existing_ids.discard(rid)
+    finally:
+        client.close()
+
+
+def _delete_one(client: SDSClient, serial: str, route_id: int, existing_ids: set):
+    """
+    Delete a single route.
+
+    Suuntolink has no DEL endpoint for routes; it deletes by POSTing the complete
+    set of remaining routes (replace-all). We replicate that here.
+    Route names are read from the local cache (~/.ambit-gpx/routes.json); routes
+    not in the cache get a generic name that is stored back to the cache.
+    """
+    remaining_ids = sorted(i for i in existing_ids if i != route_id)
+
+    # Fetch route data for every route we want to keep
+    remaining_routes = []
+    cache = _load_cache()
+    serial_cache = cache.setdefault(serial, {})
+
+    for rid in remaining_ids:
+        r = client.get_route(serial, rid)
+        if r.get("Status") != 200:
+            click.echo(
+                f"Error: could not fetch route {rid} needed for delete "
+                f"(status {r.get('Status')}). Aborting.",
+                err=True,
+            )
+            return
+        points = (r.get("Body") or {}).get("RoutePoints") or []
+        name = serial_cache.get(str(rid), f"Route {rid}")
+        serial_cache[str(rid)] = name  # ensure it's in cache
+        remaining_routes.append(build_sds_payload(name, points, route_id=rid))
+
+    resp = client.post_routes(serial, remaining_routes)
+    if resp.get("Status") == 200:
+        # Remove deleted route from cache
+        serial_cache.pop(str(route_id), None)
+        _save_cache(cache)
+        click.echo(f"Deleted route {route_id}.")
+    else:
+        click.echo(
+            f"Error: delete failed (POST status {resp.get('Status')}).",
+            err=True,
+        )
+        body = resp.get("Body")
+        if body:
+            click.echo(json.dumps(body, indent=2), err=True)
+
+
+if __name__ == "__main__":
+    cli()

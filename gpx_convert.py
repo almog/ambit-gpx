@@ -1,0 +1,210 @@
+"""
+GPX ↔ SDS route data conversion.
+
+SDS route point format (what SDSApplicationServer expects):
+  {"latitude": float, "longitude": float, "altitude": float,
+   "distance": float,           # cumulative metres
+   "relativeDistance": float}   # 0.0–1.0
+
+GPX input accepts both <trk>/<trkpt> (tracks) and <rte>/<rtept> (routes).
+When point count exceeds max_points, Ramer-Douglas-Peucker simplification
+is applied via gpxpy.
+"""
+
+import math
+import time
+
+import gpxpy
+import gpxpy.gpx
+
+MAX_POINTS = 1000  # watch limit per route
+
+
+# ---------------------------------------------------------------------------
+# Haversine distance
+# ---------------------------------------------------------------------------
+
+def _haversine_m(lat1, lon1, lat2, lon2):
+    R = 6_371_274  # Earth radius in metres (WGS-84 mean)
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlam = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(a))
+
+
+# ---------------------------------------------------------------------------
+# GPX → route points
+# ---------------------------------------------------------------------------
+
+def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[str, list[dict]]:
+    """
+    Parse a GPX file and return (name, route_points).
+
+    Extracts the first track or route found.
+    Applies simplification if > MAX_POINTS points.
+    """
+    with open(gpx_path, "r", encoding="utf-8") as f:
+        gpx = gpxpy.parse(f)
+
+    # Prefer tracks, fall back to routes
+    raw_points = []
+    name = route_name
+
+    if gpx.tracks:
+        track = gpx.tracks[0]
+        if name is None:
+            name = track.name or _stem(gpx_path)
+        for seg in track.segments:
+            for pt in seg.points:
+                raw_points.append((pt.latitude, pt.longitude, pt.elevation))
+    elif gpx.routes:
+        route = gpx.routes[0]
+        if name is None:
+            name = route.name or _stem(gpx_path)
+        for pt in route.points:
+            raw_points.append((pt.latitude, pt.longitude, pt.elevation))
+    else:
+        raise ValueError(f"No tracks or routes found in {gpx_path}")
+
+    if not raw_points:
+        raise ValueError("GPX file contains no points")
+
+    # Simplify if needed
+    if len(raw_points) > MAX_POINTS:
+        raw_points = _simplify(raw_points, MAX_POINTS)
+
+    return name or "Unnamed", _build_route_points(raw_points)
+
+
+def _stem(path: str) -> str:
+    import os
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _simplify(points: list, target: int) -> list:
+    """
+    Ramer-Douglas-Peucker simplification via gpxpy.
+    Converts to gpxpy segment, simplifies, converts back.
+    """
+    seg = gpxpy.gpx.GPXTrackSegment()
+    for lat, lon, ele in points:
+        seg.points.append(gpxpy.gpx.GPXTrackPoint(lat, lon, elevation=ele))
+    seg.simplify(max_distance=None)  # auto epsilon
+    # If still too many, increase epsilon iteratively
+    epsilon = 5.0  # metres
+    while len(seg.points) > target and epsilon < 10_000:
+        seg2 = gpxpy.gpx.GPXTrackSegment()
+        for lat, lon, ele in points:
+            seg2.points.append(gpxpy.gpx.GPXTrackPoint(lat, lon, elevation=ele))
+        seg2.simplify(max_distance=epsilon)
+        seg = seg2
+        epsilon *= 2
+    return [(p.latitude, p.longitude, p.elevation) for p in seg.points]
+
+
+def _build_route_points(raw: list) -> list[dict]:
+    """Compute cumulative distances and RelativeDistance, return list of dicts."""
+    if not raw:
+        return []
+
+    pts = []
+    cumulative = 0.0
+    prev = None
+
+    for i, (lat, lon, ele) in enumerate(raw):
+        if prev is not None:
+            cumulative += _haversine_m(prev[0], prev[1], lat, lon)
+        type_ = None
+        name = None
+        if i == 0:
+            type_ = 23  # start waypoint
+            name = "Start"
+        elif i == len(raw) - 1:
+            type_ = 24  # end waypoint
+            name = "End"
+        pts.append({
+            "Latitude": lat,
+            "Longitude": lon,
+            "Altitude": ele if ele is not None else 0.0,
+            "_distance": cumulative,
+            "Type": type_,
+            "Name": name,
+        })
+        prev = (lat, lon)
+
+    total = cumulative if cumulative > 0 else 1.0
+    for pt in pts:
+        pt["RelativeDistance"] = round(pt.pop("_distance") / total, 4)
+
+    return pts
+
+
+# ---------------------------------------------------------------------------
+# Route points → SDS payload
+# ---------------------------------------------------------------------------
+
+def build_sds_payload(name: str, points: list[dict], route_id: int = 1) -> dict:
+    """
+    Wrap route points in the SDS PUT body format.
+    Pass the result directly to SDSClient.put_route().
+    """
+    total_dist = points[-1]["RelativeDistance"] if points else 0.0
+    # Recover actual distance from last point's RelativeDistance=1.0; compute from raw distance field
+    # The _build_route_points function stores absolute distance before normalising;
+    # recompute total distance by summing haversine across points.
+    total_m = 0.0
+    for i in range(1, len(points)):
+        total_m += _haversine_m(
+            points[i-1]["Latitude"], points[i-1]["Longitude"],
+            points[i]["Latitude"], points[i]["Longitude"],
+        )
+    ascent = _calc_ascent(points)
+
+    return {
+        "Header": {
+            "Id": route_id,
+            "Name": name[:50],
+            "ActivityId": 1,
+            "Distance": total_m,
+            "LastModifiedDate": int(time.time() * 1000),
+            "RoutePointCount": len(points),
+        },
+        "Data": {"RoutePoints": points},
+    }
+
+
+def _calc_ascent(points: list[dict]) -> float:
+    ascent = 0.0
+    prev_alt = None
+    for pt in points:
+        alt = pt.get("Altitude", pt.get("altitude", 0.0))
+        if prev_alt is not None and alt > prev_alt:
+            ascent += alt - prev_alt
+        prev_alt = alt
+    return ascent
+
+
+# ---------------------------------------------------------------------------
+# SDS route data → GPX
+# ---------------------------------------------------------------------------
+
+def route_points_to_gpx(name: str, points: list[dict]) -> str:
+    """Convert a list of SDS route points back to a GPX string (as a track)."""
+    gpx = gpxpy.gpx.GPX()
+    gpx.name = name
+
+    track = gpxpy.gpx.GPXTrack(name=name)
+    gpx.tracks.append(track)
+
+    seg = gpxpy.gpx.GPXTrackSegment()
+    track.segments.append(seg)
+
+    for pt in points:
+        seg.points.append(gpxpy.gpx.GPXTrackPoint(
+            latitude=pt.get("Latitude", pt.get("latitude")),
+            longitude=pt.get("Longitude", pt.get("longitude")),
+            elevation=pt.get("Altitude", pt.get("altitude")),
+        ))
+
+    return gpx.to_xml()

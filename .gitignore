@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# uv / virtualenv
+.venv/
+
+# Logs (SDSApplicationServer writes these on startup)
+*.log
+
+# GPX files — don't accidentally commit personal routes
+*.gpx
+
+# macOS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp

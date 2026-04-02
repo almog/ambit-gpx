@@ -1,0 +1,199 @@
+"""
+Client for Suuntolink's SDSApplicationServer WebSocket API.
+
+SDSApplicationServer is Suuntolink's native backend that owns the USB HID
+connection to the watch.  It listens on a WebSocket port in the range
+9701-9746 (tries ports sequentially until one is free).  Suuntolink.app
+normally spawns it automatically when the watch is plugged in via the
+LaunchAgent at ~/Library/LaunchAgents/com.suunto.suuntolink.launcher.ambit3peak.plist.
+
+Message protocol (JSON over WebSocket):
+  Request:  {"Type": "Request", "Method": "GET|POST|PUT|DEL",
+             "Uri": "suunto://...", "Body": ..., "RequestId": N}
+  Response: {"Type": "Response", "Status": 200, "RequestId": N, "Body": ...}
+  Event:    {"Uri": "suunto://SDS/EventListener/N", "Body": {...}}
+"""
+
+import json
+import socket
+import subprocess
+import time
+
+import websocket  # websocket-client
+
+PORT_RANGE = range(9701, 9747)
+SDS_BINARY = (
+    "/Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer"
+)
+SDS_WORKDIR = "/Applications/Suuntolink.app/Contents/Resources/app"
+
+
+# ---------------------------------------------------------------------------
+# Server discovery / startup
+# ---------------------------------------------------------------------------
+
+def find_port():
+    """Return the port SDSApplicationServer is currently listening on, or None."""
+    for port in PORT_RANGE:
+        try:
+            with socket.create_connection(("localhost", port), timeout=0.2):
+                return port
+        except OSError:
+            continue
+    return None
+
+
+def start_sds(port=9701):
+    """
+    Spawn SDSApplicationServer and wait up to 5 s for it to accept connections.
+    Returns (port, process).
+    """
+    proc = subprocess.Popen(
+        [SDS_BINARY, str(port)],
+        cwd=SDS_WORKDIR,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("localhost", port), timeout=0.2):
+                return port, proc
+        except OSError:
+            time.sleep(0.3)
+    raise RuntimeError("SDSApplicationServer did not start within 5 seconds")
+
+
+# ---------------------------------------------------------------------------
+# WebSocket client
+# ---------------------------------------------------------------------------
+
+class SDSClient:
+    """Synchronous JSON-over-WebSocket client for SDSApplicationServer."""
+
+    def __init__(self, port):
+        self._ws = websocket.create_connection(f"ws://localhost:{port}")
+        self._req_id = 255  # matches Suuntolink's starting value (0xff)
+
+    def _send(self, msg: dict) -> dict:
+        """
+        Assign a RequestId, send the message, and return the matching response.
+        Silently discards event frames that arrive before our response.
+        """
+        self._req_id += 1
+        msg["RequestId"] = self._req_id
+        self._ws.send(json.dumps(msg))
+        while True:
+            raw = self._ws.recv()
+            resp = json.loads(raw)
+            if resp.get("RequestId") == self._req_id:
+                return resp
+            # Event frame — ignore and keep waiting
+
+    # ------------------------------------------------------------------
+    # Device
+    # ------------------------------------------------------------------
+
+    def get_devices(self) -> dict:
+        return self._send({
+            "Type": "Request",
+            "Method": "GET",
+            "Uri": "suunto://SDS/ConnectedDevices",
+            "Body": "",
+        })
+
+    # ------------------------------------------------------------------
+    # Routes
+    # ------------------------------------------------------------------
+
+    def get_route_list(self, serial: str) -> dict:
+        """Return the route list header (names, counts) stored on the watch."""
+        return self._send({
+            "Type": "Request",
+            "Method": "GET",
+            "Uri": f"suunto://{serial}/Settings/Navigation/RouteList",
+            "Body": {},
+        })
+
+    def get_route(self, serial: str, route_id) -> dict:
+        """Download full route data for a single route by id."""
+        return self._send({
+            "Type": "Request",
+            "Method": "GET",
+            "Uri": f"suunto://SDS/Routes/{serial}/{route_id}",
+            "Body": {},
+        })
+
+    def post_routes(self, serial: str, routes_array: list) -> dict:
+        """
+        Replace all routes on the watch with the given array (Suuntolink's sync approach).
+        This is how deletion is implemented: POST all routes *except* the deleted one.
+        routes_array: list of route dicts in the same format as put_route's payload.
+        """
+        return self._send({
+            "Type": "Request",
+            "Method": "POST",
+            "Uri": f"suunto://SDS/Routes/{serial}",
+            "Body": routes_array,
+        })
+
+    def put_route(self, serial: str, route_payload: dict) -> dict:
+        """
+        Upload a single route to the watch via PUT.
+
+        route_payload expected shape:
+        {
+          "Header": {
+            "Id": int,
+            "Name": str,
+            "ActivityId": 1,
+            "Distance": float,
+            "LastModifiedDate": int (ms timestamp),
+            "RoutePointCount": int
+          },
+          "Data": {
+            "RoutePoints": [
+              {"Latitude": float, "Longitude": float, "Altitude": float,
+               "RelativeDistance": float, "Type": int|None, "Name": str|None},
+              ...
+            ]
+          }
+        }
+        """
+        return self._send({
+            "Type": "Request",
+            "Method": "PUT",
+            "Uri": f"suunto://SDS/Routes/{serial}",
+            "Body": route_payload,
+        })
+
+    def close(self):
+        self._ws.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+# ---------------------------------------------------------------------------
+# Convenience: connect (find or start server, return client)
+# ---------------------------------------------------------------------------
+
+def connect(auto_start=True) -> tuple["SDSClient", int]:
+    """
+    Find SDSApplicationServer and return (SDSClient, port).
+    If not running and auto_start=True, spawn it first.
+    Raises RuntimeError if the server cannot be found or started.
+    """
+    port = find_port()
+    if port is None:
+        if not auto_start:
+            raise RuntimeError(
+                "SDSApplicationServer is not running. "
+                "Plug in the watch (Suuntolink auto-starts it) or run: "
+                f"{SDS_BINARY} 9701"
+            )
+        port, _ = start_sds()
+    return SDSClient(port), port
