@@ -87,6 +87,63 @@ def cli():
 
 
 # ---------------------------------------------------------------------------
+# simplify
+# ---------------------------------------------------------------------------
+
+@cli.command("simplify")
+@click.argument("gpx_file", type=click.Path(exists=True))
+@click.option("--output", "-o", default=None, help="Write simplified GPX to this file instead of printing stats")
+def cmd_simplify(gpx_file, output):
+    """
+    Preview or apply GPX simplification without touching the watch.
+
+    Shows how many points would be reduced to fit the watch limit of 1000.
+    With --output, writes the simplified GPX to a file.
+    """
+    try:
+        from gpx_convert import MAX_POINTS, _simplify, _stem
+        import gpxpy
+
+        with open(gpx_file, "r", encoding="utf-8") as f:
+            gpx = gpxpy.parse(f)
+
+        raw = []
+        if gpx.tracks:
+            for seg in gpx.tracks[0].segments:
+                for pt in seg.points:
+                    raw.append((pt.latitude, pt.longitude, pt.elevation))
+        elif gpx.routes:
+            for pt in gpx.routes[0].points:
+                raw.append((pt.latitude, pt.longitude, pt.elevation))
+        else:
+            click.echo("Error: no tracks or routes found in GPX file.", err=True)
+            sys.exit(1)
+
+    except Exception as e:
+        click.echo(f"Error reading GPX: {e}", err=True)
+        sys.exit(1)
+
+    original = len(raw)
+    click.echo(f"Original: {original} points")
+
+    if original <= MAX_POINTS:
+        click.echo(f"No simplification needed (limit is {MAX_POINTS}).")
+        return
+
+    simplified = _simplify(raw, MAX_POINTS)
+    reduction = round((1 - len(simplified) / original) * 100)
+    click.echo(f"Simplified: {len(simplified)} points ({reduction}% reduction)")
+
+    if output:
+        from gpx_convert import _build_route_points, route_points_to_gpx
+        pts = _build_route_points(simplified)
+        name = _stem(gpx_file)
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(route_points_to_gpx(name, pts))
+        click.echo(f"Written to {output}")
+
+
+# ---------------------------------------------------------------------------
 # list
 # ---------------------------------------------------------------------------
 
@@ -312,6 +369,62 @@ def _delete_one(client: SDSClient, serial: str, route_id: int, existing_ids: set
         body = resp.get("Body")
         if body:
             click.echo(json.dumps(body, indent=2), err=True)
+
+
+# ---------------------------------------------------------------------------
+# waypoints
+# ---------------------------------------------------------------------------
+
+@cli.command("waypoints")
+@click.argument("output", type=click.Path(), default="waypoints.gpx", required=False)
+def cmd_waypoints(output):
+    """
+    Export all waypoints (POIs) stored on the watch to a GPX file.
+
+    OUTPUT  Output .gpx filename (default: waypoints.gpx)
+    """
+    import gpxpy
+    import gpxpy.gpx
+
+    client, serial = _get_client_and_serial(None)
+    try:
+        resp = client.get_waypoints(serial)
+    finally:
+        client.close()
+
+    if resp.get("Status") != 200:
+        click.echo(f"Error: could not fetch waypoints (status {resp.get('Status')})", err=True)
+        sys.exit(1)
+
+    body = resp.get("Body") or {}
+    # The POI list may be under different keys depending on firmware
+    waypoints = (
+        body.get("POIs")
+        or body.get("Waypoints")
+        or body.get("Content", {}).get("POIs")
+        or body.get("Content", {}).get("Waypoints")
+        or []
+    )
+
+    if not waypoints:
+        click.echo("No waypoints on watch.")
+        return
+
+    gpx = gpxpy.gpx.GPX()
+    for wp in waypoints:
+        lat = wp.get("Latitude") or wp.get("latitude")
+        lon = wp.get("Longitude") or wp.get("longitude")
+        alt = wp.get("Altitude") or wp.get("altitude")
+        name = wp.get("Name") or wp.get("name") or ""
+        if lat is None or lon is None:
+            continue
+        wpt = gpxpy.gpx.GPXWaypoint(latitude=lat, longitude=lon, elevation=alt, name=name)
+        gpx.waypoints.append(wpt)
+
+    with open(output, "w", encoding="utf-8") as f:
+        f.write(gpx.to_xml())
+
+    click.echo(f"Exported {len(gpx.waypoints)} waypoints → {output}")
 
 
 if __name__ == "__main__":

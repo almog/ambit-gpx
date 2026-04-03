@@ -167,6 +167,15 @@ class SDSClient:
             "Body": route_payload,
         })
 
+    def get_waypoints(self, serial: str) -> dict:
+        """Return all POI/waypoints stored on the watch."""
+        return self._send({
+            "Type": "Request",
+            "Method": "GET",
+            "Uri": f"suunto://SDS/LegacyPOI/{serial}/List",
+            "Body": "",
+        })
+
     def close(self):
         self._ws.close()
 
