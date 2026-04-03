@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from cli import cli
-from gpx_convert import MAX_POINTS
+from ambit_gpx.cli import cli
+from ambit_gpx.gpx_convert import MAX_POINTS
 
 SERIAL = "ABC123456"
 
@@ -127,7 +127,7 @@ class TestWaypoints:
         ]
         client = _mock_client({"POIs": wps})
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             result = runner.invoke(cli, ["waypoints", str(out)])
         assert result.exit_code == 0
         assert out.exists()
@@ -138,7 +138,7 @@ class TestWaypoints:
         wps = [{"Latitude": 48.8566, "Longitude": 2.3522, "Altitude": 35.0, "Name": "Paris"}]
         client = _mock_client({"POIs": wps})
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             runner.invoke(cli, ["waypoints", str(out)])
         with open(out) as f:
             parsed = gpxpy.parse(f)
@@ -149,7 +149,7 @@ class TestWaypoints:
         client = _mock_client({"POIs": [
             {"Latitude": 1.0, "Longitude": 1.0, "Name": "A"},
         ]})
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             with runner.isolated_filesystem(temp_dir=tmp_path):
                 result = runner.invoke(cli, ["waypoints"])
         assert result.exit_code == 0
@@ -157,7 +157,7 @@ class TestWaypoints:
     def test_empty_waypoints_message(self, runner, tmp_path):
         client = _mock_client({})
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             result = runner.invoke(cli, ["waypoints", str(out)])
         assert result.exit_code == 0
         assert "No waypoints" in result.output
@@ -167,7 +167,7 @@ class TestWaypoints:
         wps = [{"latitude": 48.8566, "longitude": 2.3522, "name": "Paris"}]
         client = _mock_client({"POIs": wps})
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             result = runner.invoke(cli, ["waypoints", str(out)])
         assert result.exit_code == 0
         assert "1 waypoints" in result.output
@@ -176,7 +176,7 @@ class TestWaypoints:
         wps = [{"Latitude": 48.8566, "Longitude": 2.3522, "Name": "X"}]
         client = _mock_client({"Waypoints": wps})
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             result = runner.invoke(cli, ["waypoints", str(out)])
         assert "1 waypoints" in result.output
 
@@ -184,13 +184,13 @@ class TestWaypoints:
         client = _mock_client()
         client.get_waypoints.return_value = {"Status": 500}
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             result = runner.invoke(cli, ["waypoints", str(out)])
         assert result.exit_code != 0
 
     def test_closes_client(self, runner, tmp_path):
         client = _mock_client({"POIs": []})
         out = tmp_path / "wps.gpx"
-        with patch("cli.connect", return_value=(client, 9701)):
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             runner.invoke(cli, ["waypoints", str(out)])
         client.close.assert_called_once()

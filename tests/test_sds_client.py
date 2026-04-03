@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from sds_client import PORT_RANGE, SDSClient, connect, find_port
+from ambit_gpx.sds_client import PORT_RANGE, SDSClient, connect, find_port
 
 
 SERIAL = "ABC123456"
@@ -191,27 +191,27 @@ class TestSdsClientMethods:
 
 class TestConnect:
     def test_returns_client_when_port_found(self):
-        with patch("sds_client.find_port", return_value=9701), \
+        with patch("ambit_gpx.sds_client.find_port", return_value=9701), \
              patch("websocket.create_connection") as mock_ws:
             client, port = connect(auto_start=False)
         assert port == 9701
         mock_ws.assert_called_once_with("ws://localhost:9701")
 
     def test_raises_when_not_running_and_auto_start_false(self):
-        with patch("sds_client.find_port", return_value=None):
+        with patch("ambit_gpx.sds_client.find_port", return_value=None):
             with pytest.raises(RuntimeError, match="not running"):
                 connect(auto_start=False)
 
     def test_starts_sds_when_not_found_and_auto_start_true(self):
-        with patch("sds_client.find_port", return_value=None), \
-             patch("sds_client.start_sds", return_value=(9701, MagicMock())) as mock_start, \
+        with patch("ambit_gpx.sds_client.find_port", return_value=None), \
+             patch("ambit_gpx.sds_client.start_sds", return_value=(9701, MagicMock())) as mock_start, \
              patch("websocket.create_connection"):
             connect(auto_start=True)
         mock_start.assert_called_once()
 
     def test_does_not_start_sds_when_already_running(self):
-        with patch("sds_client.find_port", return_value=9701), \
-             patch("sds_client.start_sds") as mock_start, \
+        with patch("ambit_gpx.sds_client.find_port", return_value=9701), \
+             patch("ambit_gpx.sds_client.start_sds") as mock_start, \
              patch("websocket.create_connection"):
             connect(auto_start=True)
         mock_start.assert_not_called()

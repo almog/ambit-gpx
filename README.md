@@ -14,15 +14,30 @@ It communicates with your watch through **Suuntolink's** built-in `SDSApplicatio
 - macOS (Suuntolink's `SDSApplicationServer` is macOS-only)
 - [Suuntolink](https://www.suunto.com/en-gb/Support/software-support/suuntolink/) installed
 - Python 3.10+
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ## Installation
+
+**With [pipx](https://pipx.pypa.io/) (recommended — installs `ambit-gpx` as a standalone tool):**
+
+```bash
+pipx install git+https://github.com/almog/suunto-ambit-import-gpx
+```
+
+**With [uv](https://docs.astral.sh/uv/getting-started/installation/):**
+
+```bash
+uv tool install git+https://github.com/almog/suunto-ambit-import-gpx
+```
+
+**From source:**
 
 ```bash
 git clone https://github.com/almog/suunto-ambit-import-gpx
 cd suunto-ambit-import-gpx
-uv sync        # creates .venv, installs dependencies, and registers the ambit-gpx command
+uv sync
 ```
+
+After installing with pipx or uv tool, `ambit-gpx` is available system-wide. Replace `uv run ambit-gpx` with `ambit-gpx` in all commands below.
 
 ---
 

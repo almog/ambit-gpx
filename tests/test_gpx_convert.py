@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-from gpx_convert import (
+from ambit_gpx.gpx_convert import (
     MAX_POINTS,
     _build_route_points,
     _calc_ascent,

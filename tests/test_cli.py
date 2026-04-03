@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from cli import CACHE_PATH, cli
+from ambit_gpx.cli import CACHE_PATH, cli
 
 
 SERIAL = "ABC123456"
@@ -50,7 +50,7 @@ def mock_client():
 @pytest.fixture
 def patch_connect(mock_client):
     """Patch cli.connect to return mock_client without touching the network."""
-    with patch("cli.connect", return_value=(mock_client, 9701)):
+    with patch("ambit_gpx.cli.connect", return_value=(mock_client, 9701)):
         yield mock_client
 
 
@@ -58,7 +58,7 @@ def patch_connect(mock_client):
 def patch_cache(tmp_path, monkeypatch):
     """Redirect the cache file to a temp directory."""
     cache_file = tmp_path / "routes.json"
-    monkeypatch.setattr("cli.CACHE_PATH", str(cache_file))
+    monkeypatch.setattr("ambit_gpx.cli.CACHE_PATH", str(cache_file))
     return cache_file
 
 
@@ -124,7 +124,7 @@ class TestList:
         assert "Mont Blanc" in result.output
 
     def test_no_watch_connected(self, runner):
-        with patch("cli.connect", return_value=(MagicMock(
+        with patch("ambit_gpx.cli.connect", return_value=(MagicMock(
             get_devices=MagicMock(return_value={
                 "Status": 200,
                 "Body": {"Devices": []},
@@ -378,28 +378,28 @@ class TestDelete:
 
 class TestCache:
     def test_load_missing_file_returns_empty(self, monkeypatch, tmp_path):
-        monkeypatch.setattr("cli.CACHE_PATH", str(tmp_path / "nonexistent.json"))
-        from cli import _load_cache
+        monkeypatch.setattr("ambit_gpx.cli.CACHE_PATH", str(tmp_path / "nonexistent.json"))
+        from ambit_gpx.cli import _load_cache
         assert _load_cache() == {}
 
     def test_load_invalid_json_returns_empty(self, monkeypatch, tmp_path):
         bad = tmp_path / "bad.json"
         bad.write_text("not valid json{{{")
-        monkeypatch.setattr("cli.CACHE_PATH", str(bad))
-        from cli import _load_cache
+        monkeypatch.setattr("ambit_gpx.cli.CACHE_PATH", str(bad))
+        from ambit_gpx.cli import _load_cache
         assert _load_cache() == {}
 
     def test_save_creates_directory(self, monkeypatch, tmp_path):
         nested = tmp_path / "a" / "b" / "routes.json"
-        monkeypatch.setattr("cli.CACHE_PATH", str(nested))
-        from cli import _save_cache
+        monkeypatch.setattr("ambit_gpx.cli.CACHE_PATH", str(nested))
+        from ambit_gpx.cli import _save_cache
         _save_cache({"x": 1})
         assert nested.exists()
 
     def test_save_and_load_roundtrip(self, monkeypatch, tmp_path):
         cache_file = tmp_path / "routes.json"
-        monkeypatch.setattr("cli.CACHE_PATH", str(cache_file))
-        from cli import _load_cache, _save_cache
+        monkeypatch.setattr("ambit_gpx.cli.CACHE_PATH", str(cache_file))
+        from ambit_gpx.cli import _load_cache, _save_cache
         data = {SERIAL: {"1": "Mont Blanc", "2": "Tour"}}
         _save_cache(data)
         assert _load_cache() == data

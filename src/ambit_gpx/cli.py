@@ -19,8 +19,8 @@ import sys
 
 import click
 
-from gpx_convert import build_sds_payload, gpx_to_route_points, route_points_to_gpx
-from sds_client import SDSClient, connect
+from ambit_gpx.gpx_convert import build_sds_payload, gpx_to_route_points, route_points_to_gpx
+from ambit_gpx.sds_client import SDSClient, connect
 
 # ---------------------------------------------------------------------------
 # Local route name cache
@@ -101,7 +101,7 @@ def cmd_simplify(gpx_file, output):
     With --output, writes the simplified GPX to a file.
     """
     try:
-        from gpx_convert import MAX_POINTS, _simplify, _stem
+        from ambit_gpx.gpx_convert import MAX_POINTS, _simplify, _stem
         import gpxpy
 
         with open(gpx_file, "r", encoding="utf-8") as f:
@@ -135,7 +135,7 @@ def cmd_simplify(gpx_file, output):
     click.echo(f"Simplified: {len(simplified)} points ({reduction}% reduction)")
 
     if output:
-        from gpx_convert import _build_route_points, route_points_to_gpx
+        from ambit_gpx.gpx_convert import _build_route_points, route_points_to_gpx
         pts = _build_route_points(simplified)
         name = _stem(gpx_file)
         with open(output, "w", encoding="utf-8") as f:
