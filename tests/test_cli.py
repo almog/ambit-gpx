@@ -212,6 +212,19 @@ class TestImport:
         cache = json.loads(patch_cache.read_text())
         assert any("My Route" in v for v in cache.get(SERIAL, {}).values())
 
+    def test_shows_simplification_message(self, runner, patch_connect, patch_cache, tmp_path):
+        from ambit_gpx.gpx_convert import MAX_POINTS
+        pts = [(i * 0.001, i * 0.001, 100.0) for i in range(MAX_POINTS + 200)]
+        gpx = tmp_path / "big.gpx"
+        gpx.write_text(_make_gpx(points=pts))
+        patch_connect.get_route_list.return_value = {
+            "Status": 200, "Body": {"Content": {"ids": []}},
+        }
+        result = runner.invoke(cli, ["import", str(gpx)])
+        assert result.exit_code == 0
+        assert f"{MAX_POINTS + 200} points" in result.output
+        assert "Simplified to" in result.output
+
     def test_rejects_when_50_routes_present(self, runner, patch_connect, patch_cache, tmp_path):
         gpx = tmp_path / "trail.gpx"
         gpx.write_text(_make_gpx())
@@ -284,6 +297,20 @@ class TestExport:
         assert result.exit_code == 0
         assert "No routes" in result.output
 
+    def test_export_uses_cached_name(self, runner, patch_connect, patch_cache, tmp_path):
+        patch_cache.write_text(json.dumps({SERIAL: {"1": "Mont Blanc"}}))
+        out = tmp_path / "out.gpx"
+        result = runner.invoke(cli, ["export", "1", str(out)])
+        assert result.exit_code == 0
+        assert "Mont Blanc" in result.output
+
+    def test_export_falls_back_to_generic_name(self, runner, patch_connect, patch_cache, tmp_path):
+        # No cache entry — should use route_<id>
+        out = tmp_path / "out.gpx"
+        result = runner.invoke(cli, ["export", "1", str(out)])
+        assert result.exit_code == 0
+        assert "route_1" in result.output
+
     def test_export_no_args_shows_error(self, runner, patch_connect):
         result = runner.invoke(cli, ["export"])
         assert result.exit_code != 0
@@ -322,7 +349,26 @@ class TestDelete:
     def test_delete_all(self, runner, patch_connect, patch_cache):
         result = runner.invoke(cli, ["delete", "--all"])
         assert result.exit_code == 0
-        assert patch_connect.post_routes.call_count == 3  # once per route
+        patch_connect.post_routes.assert_called_once()
+        # Should POST an empty array (delete everything at once)
+        posted = patch_connect.post_routes.call_args[0][1]
+        assert posted == []
+        assert "Deleted all 3 routes" in result.output
+
+    def test_delete_all_empty_watch(self, runner, patch_connect, patch_cache):
+        patch_connect.get_route_list.return_value = {
+            "Status": 200, "Body": {"Content": {"ids": []}},
+        }
+        result = runner.invoke(cli, ["delete", "--all"])
+        assert result.exit_code == 0
+        assert "No routes" in result.output
+        patch_connect.post_routes.assert_not_called()
+
+    def test_delete_all_clears_cache(self, runner, patch_connect, patch_cache):
+        patch_cache.write_text(json.dumps({SERIAL: {"1": "A", "2": "B", "3": "C"}}))
+        runner.invoke(cli, ["delete", "--all"])
+        cache = json.loads(patch_cache.read_text())
+        assert SERIAL not in cache
 
     def test_delete_nonexistent_route_exits_nonzero(self, runner, patch_connect, patch_cache):
         result = runner.invoke(cli, ["delete", "99"])

@@ -15,6 +15,7 @@ Message protocol (JSON over WebSocket):
 """
 
 import json
+import os
 import socket
 import subprocess
 import time
@@ -22,10 +23,12 @@ import time
 import websocket  # websocket-client
 
 PORT_RANGE = range(9701, 9747)
-SDS_BINARY = (
-    "/Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer"
-)
-SDS_WORKDIR = "/Applications/Suuntolink.app/Contents/Resources/app"
+_SYSTEM_SDS = "/Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer"
+_VENDOR_SDS = os.path.join(os.path.dirname(__file__), "..", "..", "vendor", "suuntolink", "SDSApplicationServer")
+
+# Use system install if available, otherwise fall back to vendored copy
+SDS_BINARY = _SYSTEM_SDS if os.path.exists(_SYSTEM_SDS) else os.path.normpath(_VENDOR_SDS)
+SDS_WORKDIR = os.path.dirname(SDS_BINARY)
 
 
 # ---------------------------------------------------------------------------

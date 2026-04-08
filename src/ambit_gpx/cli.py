@@ -19,7 +19,7 @@ import sys
 
 import click
 
-from ambit_gpx.gpx_convert import build_sds_payload, gpx_to_route_points, route_points_to_gpx
+from ambit_gpx.gpx_convert import MAX_POINTS, build_sds_payload, gpx_to_route_points, route_points_to_gpx
 from ambit_gpx.sds_client import SDSClient, connect
 
 # ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ def _save_cache(cache: dict):
 # Shared context
 # ---------------------------------------------------------------------------
 
-def _get_client_and_serial(ctx) -> tuple[SDSClient, str]:
+def _get_client_and_serial() -> tuple[SDSClient, str]:
     """Open connection and return (client, serial). Prints errors and exits."""
     try:
         client, port = connect(auto_start=True)
@@ -150,7 +150,7 @@ def cmd_simplify(gpx_file, output):
 @cli.command("list")
 def cmd_list():
     """List all routes currently stored on the watch."""
-    client, serial = _get_client_and_serial(None)
+    client, serial = _get_client_and_serial()
     try:
         resp = client.get_route_list(serial)
         if resp.get("Status") != 200:
@@ -184,17 +184,17 @@ def cmd_list():
 def cmd_import(gpx_file, name):
     """Import a GPX file as a new route on the watch."""
     try:
-        route_name, points = gpx_to_route_points(gpx_file, name)
+        route_name, points, original_count = gpx_to_route_points(gpx_file, name)
     except Exception as e:
         click.echo(f"Error reading GPX: {e}", err=True)
         sys.exit(1)
 
-    click.echo(f"Importing '{route_name}' ({len(points)} points)...")
+    click.echo(f"Importing '{route_name}' ({original_count} points)...")
 
-    if len(points) > 1000:
-        click.echo(f"  Warning: {len(points)} points — will be simplified to 1000", err=True)
+    if original_count > len(points):
+        click.echo(f"  Simplified to {len(points)} points (limit is {MAX_POINTS})")
 
-    client, serial = _get_client_and_serial(None)
+    client, serial = _get_client_and_serial()
     try:
         existing_ids = set(
             (client.get_route_list(serial).get("Body") or {})
@@ -248,7 +248,7 @@ def cmd_export(route_id, output, export_all, out_dir):
         click.echo("Error: provide a ROUTE_ID or use --all.", err=True)
         sys.exit(1)
 
-    client, serial = _get_client_and_serial(None)
+    client, serial = _get_client_and_serial()
     try:
         if export_all:
             ids = (client.get_route_list(serial).get("Body") or {}).get("Content", {}).get("ids") or []
@@ -272,7 +272,8 @@ def _export_one(client: SDSClient, serial: str, route_id, output=None, out_dir="
 
     body = resp.get("Body") or {}
     points = body.get("RoutePoints") or []
-    name = f"route_{route_id}"
+    cache = _load_cache().get(serial, {})
+    name = cache.get(str(route_id), f"route_{route_id}")
 
     gpx_str = route_points_to_gpx(name, points)
 
@@ -302,7 +303,7 @@ def cmd_delete(route_id, delete_all):
         click.echo("Error: provide a ROUTE_ID or use --all.", err=True)
         sys.exit(1)
 
-    client, serial = _get_client_and_serial(None)
+    client, serial = _get_client_and_serial()
     try:
         existing_ids = set(
             (client.get_route_list(serial).get("Body") or {})
@@ -310,17 +311,27 @@ def cmd_delete(route_id, delete_all):
         )
 
         if delete_all:
-            ids_to_delete = list(existing_ids)
+            if not existing_ids:
+                click.echo("No routes on watch.")
+                return
+            resp = client.post_routes(serial, [])
+            if resp.get("Status") == 200:
+                cache = _load_cache()
+                cache.pop(serial, None)
+                _save_cache(cache)
+                click.echo(f"Deleted all {len(existing_ids)} routes.")
+            else:
+                click.echo(
+                    f"Error: delete all failed (POST status {resp.get('Status')}).",
+                    err=True,
+                )
+                sys.exit(1)
         else:
             route_id = int(route_id)
             if route_id not in existing_ids:
                 click.echo(f"Error: route {route_id} not found on watch.", err=True)
                 sys.exit(1)
-            ids_to_delete = [route_id]
-
-        for rid in ids_to_delete:
-            _delete_one(client, serial, rid, existing_ids)
-            existing_ids.discard(rid)
+            _delete_one(client, serial, route_id, existing_ids)
     finally:
         client.close()
 
@@ -386,7 +397,7 @@ def cmd_waypoints(output):
     import gpxpy
     import gpxpy.gpx
 
-    client, serial = _get_client_and_serial(None)
+    client, serial = _get_client_and_serial()
     try:
         resp = client.get_waypoints(serial)
     finally:
@@ -412,10 +423,10 @@ def cmd_waypoints(output):
 
     gpx = gpxpy.gpx.GPX()
     for wp in waypoints:
-        lat = wp.get("Latitude") or wp.get("latitude")
-        lon = wp.get("Longitude") or wp.get("longitude")
-        alt = wp.get("Altitude") or wp.get("altitude")
-        name = wp.get("Name") or wp.get("name") or ""
+        lat = wp.get("Latitude") if "Latitude" in wp else wp.get("latitude")
+        lon = wp.get("Longitude") if "Longitude" in wp else wp.get("longitude")
+        alt = wp.get("Altitude") if "Altitude" in wp else wp.get("altitude")
+        name = wp.get("Name") if "Name" in wp else wp.get("name", "")
         if lat is None or lon is None:
             continue
         wpt = gpxpy.gpx.GPXWaypoint(latitude=lat, longitude=lon, elevation=alt, name=name)

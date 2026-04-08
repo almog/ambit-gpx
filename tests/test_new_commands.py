@@ -14,10 +14,6 @@ from ambit_gpx.gpx_convert import MAX_POINTS
 SERIAL = "ABC123456"
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 @pytest.fixture
 def runner():
     return CliRunner()
@@ -45,10 +41,6 @@ def _mock_client(waypoints_body=None):
     }
     return client
 
-
-# ---------------------------------------------------------------------------
-# simplify
-# ---------------------------------------------------------------------------
 
 class TestSimplify:
     def test_small_file_no_simplification_needed(self, runner, tmp_path):
@@ -175,6 +167,37 @@ class TestWaypoints:
     def test_handles_waypoints_key(self, runner, tmp_path):
         wps = [{"Latitude": 48.8566, "Longitude": 2.3522, "Name": "X"}]
         client = _mock_client({"Waypoints": wps})
+        out = tmp_path / "wps.gpx"
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
+            result = runner.invoke(cli, ["waypoints", str(out)])
+        assert "1 waypoints" in result.output
+
+    def test_handles_zero_latitude(self, runner, tmp_path):
+        """Waypoint at the equator (lat=0) must not be dropped."""
+        wps = [{"Latitude": 0.0, "Longitude": 29.0, "Altitude": 1135.0, "Name": "Equator"}]
+        client = _mock_client({"POIs": wps})
+        out = tmp_path / "wps.gpx"
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
+            result = runner.invoke(cli, ["waypoints", str(out)])
+        assert result.exit_code == 0
+        assert "1 waypoints" in result.output
+
+    def test_handles_zero_altitude(self, runner, tmp_path):
+        """Waypoint at sea level (alt=0) must keep altitude=0, not None."""
+        import gpxpy
+        wps = [{"Latitude": 48.8, "Longitude": 2.3, "Altitude": 0.0, "Name": "Beach"}]
+        client = _mock_client({"POIs": wps})
+        out = tmp_path / "wps.gpx"
+        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
+            runner.invoke(cli, ["waypoints", str(out)])
+        with open(out) as f:
+            parsed = gpxpy.parse(f)
+        assert parsed.waypoints[0].elevation == 0.0
+
+    def test_handles_content_pois_nested_key(self, runner, tmp_path):
+        """POIs nested under Content.POIs should be found."""
+        wps = [{"Latitude": 48.8, "Longitude": 2.3, "Name": "Nested"}]
+        client = _mock_client({"Content": {"POIs": wps}})
         out = tmp_path / "wps.gpx"
         with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
             result = runner.invoke(cli, ["waypoints", str(out)])

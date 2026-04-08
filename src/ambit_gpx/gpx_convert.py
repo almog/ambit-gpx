@@ -39,10 +39,11 @@ def _haversine_m(lat1, lon1, lat2, lon2):
 
 def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[str, list[dict]]:
     """
-    Parse a GPX file and return (name, route_points).
+    Parse a GPX file and return (name, route_points, original_count).
 
     Extracts the first track or route found.
     Applies simplification if > MAX_POINTS points.
+    original_count is the number of points before simplification.
     """
     with open(gpx_path, "r", encoding="utf-8") as f:
         gpx = gpxpy.parse(f)
@@ -70,11 +71,13 @@ def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[s
     if not raw_points:
         raise ValueError("GPX file contains no points")
 
+    original_count = len(raw_points)
+
     # Simplify if needed
-    if len(raw_points) > MAX_POINTS:
+    if original_count > MAX_POINTS:
         raw_points = _simplify(raw_points, MAX_POINTS)
 
-    return name or "Unnamed", _build_route_points(raw_points)
+    return name or "Unnamed", _build_route_points(raw_points), original_count
 
 
 def _stem(path: str) -> str:
@@ -159,8 +162,6 @@ def build_sds_payload(name: str, points: list[dict], route_id: int = 1) -> dict:
             points[i-1]["Latitude"], points[i-1]["Longitude"],
             points[i]["Latitude"], points[i]["Longitude"],
         )
-    ascent = _calc_ascent(points)
-
     return {
         "Header": {
             "Id": route_id,

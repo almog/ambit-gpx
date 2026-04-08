@@ -280,21 +280,21 @@ class TestGpxToRoutePoints:
     def test_reads_track(self, tmp_path):
         gpx_file = tmp_path / "track.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS, name="My Track"))
-        name, pts = gpx_to_route_points(str(gpx_file))
+        name, pts, _ = gpx_to_route_points(str(gpx_file))
         assert name == "My Track"
         assert len(pts) == 3
 
     def test_reads_route_element(self, tmp_path):
         gpx_file = tmp_path / "route.gpx"
         gpx_file.write_text(make_gpx(routes=THREE_POINTS, name="My Route"))
-        name, pts = gpx_to_route_points(str(gpx_file))
+        name, pts, _ = gpx_to_route_points(str(gpx_file))
         assert name == "My Route"
         assert len(pts) == 3
 
     def test_name_override(self, tmp_path):
         gpx_file = tmp_path / "track.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS, name="Original"))
-        name, pts = gpx_to_route_points(str(gpx_file), route_name="Override")
+        name, pts, _ = gpx_to_route_points(str(gpx_file), route_name="Override")
         assert name == "Override"
 
     def test_name_falls_back_to_filename_stem(self, tmp_path):
@@ -303,7 +303,7 @@ class TestGpxToRoutePoints:
         # Remove the name element from the track
         gpx_content = gpx_content.replace("<name>Test</name>", "")
         gpx_file.write_text(gpx_content)
-        name, _ = gpx_to_route_points(str(gpx_file))
+        name, *_ = gpx_to_route_points(str(gpx_file))
         assert name == "mystem"
 
     def test_raises_on_no_tracks_or_routes(self, tmp_path):
@@ -323,20 +323,20 @@ class TestGpxToRoutePoints:
         pts = [(i * 0.001, 0.0, 100.0) for i in range(MAX_POINTS + 100)]
         gpx_file = tmp_path / "big.gpx"
         gpx_file.write_text(make_gpx(tracks=pts))
-        _, route_pts = gpx_to_route_points(str(gpx_file))
+        _, route_pts, _ = gpx_to_route_points(str(gpx_file))
         assert len(route_pts) <= MAX_POINTS
 
     def test_preserves_coordinates(self, tmp_path):
         gpx_file = tmp_path / "coords.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS))
-        _, pts = gpx_to_route_points(str(gpx_file))
+        _, pts, _ = gpx_to_route_points(str(gpx_file))
         assert math.isclose(pts[0]["Latitude"], THREE_POINTS[0][0], rel_tol=1e-5)
         assert math.isclose(pts[0]["Longitude"], THREE_POINTS[0][1], rel_tol=1e-5)
 
     def test_result_points_have_required_keys(self, tmp_path):
         gpx_file = tmp_path / "track.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS))
-        _, pts = gpx_to_route_points(str(gpx_file))
+        _, pts, _ = gpx_to_route_points(str(gpx_file))
         for pt in pts:
             for key in ("Latitude", "Longitude", "Altitude", "RelativeDistance", "Type", "Name"):
                 assert key in pt, f"Missing key: {key}"
@@ -345,8 +345,23 @@ class TestGpxToRoutePoints:
         pts = [(i * 0.01, 0.0, 0.0) for i in range(10)]
         gpx_file = tmp_path / "small.gpx"
         gpx_file.write_text(make_gpx(tracks=pts))
-        _, route_pts = gpx_to_route_points(str(gpx_file))
+        _, route_pts, _ = gpx_to_route_points(str(gpx_file))
         assert len(route_pts) == 10
+
+    def test_returns_original_count(self, tmp_path):
+        pts = [(i * 0.001, 0.0, 100.0) for i in range(MAX_POINTS + 100)]
+        gpx_file = tmp_path / "big.gpx"
+        gpx_file.write_text(make_gpx(tracks=pts))
+        _, route_pts, original_count = gpx_to_route_points(str(gpx_file))
+        assert original_count == MAX_POINTS + 100
+        assert len(route_pts) <= MAX_POINTS
+
+    def test_original_count_equals_len_when_no_simplification(self, tmp_path):
+        gpx_file = tmp_path / "small.gpx"
+        gpx_file.write_text(make_gpx(tracks=THREE_POINTS))
+        _, pts, original_count = gpx_to_route_points(str(gpx_file))
+        assert original_count == 3
+        assert len(pts) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +413,7 @@ class TestRoundTrip:
         gpx_file = tmp_path / "roundtrip.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS, name="Loop"))
 
-        name, pts = gpx_to_route_points(str(gpx_file))
+        name, pts, _ = gpx_to_route_points(str(gpx_file))
         payload = build_sds_payload(name, pts, route_id=1)
         recovered_pts = payload["Data"]["RoutePoints"]
         gpx_out = route_points_to_gpx(name, recovered_pts)
@@ -406,7 +421,7 @@ class TestRoundTrip:
         # Re-parse the output GPX
         gpx_file2 = tmp_path / "out.gpx"
         gpx_file2.write_text(gpx_out)
-        name2, pts2 = gpx_to_route_points(str(gpx_file2))
+        name2, pts2, _ = gpx_to_route_points(str(gpx_file2))
 
         assert len(pts2) == len(pts)
         for orig, recovered in zip(pts, pts2):
@@ -416,6 +431,6 @@ class TestRoundTrip:
     def test_name_survives_roundtrip(self, tmp_path):
         gpx_file = tmp_path / "named.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS, name="Scenic Route"))
-        name, pts = gpx_to_route_points(str(gpx_file))
+        name, pts, _ = gpx_to_route_points(str(gpx_file))
         payload = build_sds_payload(name, pts)
         assert payload["Header"]["Name"] == "Scenic Route"

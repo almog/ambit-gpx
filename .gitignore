@@ -14,6 +14,9 @@ build/
 # GPX files — don't accidentally commit personal routes
 *.gpx
 
+# Vendored Suuntolink binary (local backup, too large for git)
+vendor/
+
 # macOS
 .DS_Store
 

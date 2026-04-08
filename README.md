@@ -93,8 +93,23 @@ Files with more than 1000 points are automatically simplified (the watch limit):
 ```
 $ uv run ambit-gpx import long_trail.gpx
 Importing 'long_trail' (4312 points)...
-  Warning: 4312 points — will be simplified to 1000
+  Simplified to 987 points (limit is 1000)
 Done. 'long_trail' uploaded as route 5.
+```
+
+Preview simplification without touching the watch:
+
+```
+$ uv run ambit-gpx simplify long_trail.gpx
+Original: 4312 points
+Simplified: 987 points (77% reduction)
+```
+
+Export all waypoints (POIs) stored on the watch:
+
+```
+$ uv run ambit-gpx waypoints
+Exported 12 waypoints → waypoints.gpx
 ```
 
 ---
@@ -137,6 +152,24 @@ uv run ambit-gpx delete --all    # remove all routes
 
 Deletion works by re-uploading all remaining routes (the SDS API has no single-route delete). For routes not in the local cache, the name is set to `Route <id>`.
 
+### `simplify`
+
+```bash
+uv run ambit-gpx simplify <file.gpx>                # preview point reduction
+uv run ambit-gpx simplify <file.gpx> -o out.gpx     # write simplified file
+```
+
+Preview how many points would be removed to fit the 1000-point watch limit, without connecting to the watch. With `--output`, writes the simplified GPX to a file.
+
+### `waypoints`
+
+```bash
+uv run ambit-gpx waypoints                    # exports to waypoints.gpx
+uv run ambit-gpx waypoints my_pois.gpx        # custom filename
+```
+
+Exports all waypoints (POIs) stored on the watch to a GPX file.
+
 ---
 
 ## How it works
@@ -151,10 +184,26 @@ This tool stands on the shoulders of the [openambit](https://github.com/openambi
 
 ---
 
+## Suuntolink dependency
+
+This tool relies on Suuntolink's `SDSApplicationServer` binary to communicate with the watch over USB. Since the Ambit line is discontinued, Suunto could remove the Suuntolink download at any time.
+
+**To protect against this**, back up the essential runtime files into the project:
+
+```bash
+mkdir -p vendor/suuntolink
+cp /Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer vendor/suuntolink/
+cp /Applications/Suuntolink.app/Contents/Resources/app/Devices.xml vendor/suuntolink/
+cp /Applications/Suuntolink.app/Contents/Resources/app/ServiceAdapter.xml vendor/suuntolink/
+```
+
+The tool checks for the system install first, and falls back to `vendor/suuntolink/` automatically.
+
+---
+
 ## Limitations
 
 | | |
 |---|---|
 | Windows / Linux | Not supported (`SDSApplicationServer` is macOS-only) |
-| Route names on `list` | Only shown for routes imported via this tool |
-| Export filenames | Always `route_<id>.gpx` (watch doesn't return names on GET) |
+| Route names on `list`/`export` | Only shown for routes imported via this tool (the watch doesn't return names on GET) |
