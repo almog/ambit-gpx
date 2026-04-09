@@ -24,3 +24,16 @@ vendor/
 .idea/
 .vscode/
 *.swp
+
+# POC / reverse-engineering artifacts (local dev only)
+poc*.py
+poc_*.md
+poc_*.json
+initial_prompt
+problem.md
+TODO.md
+review
+routes_dump.bin
+waypoints_dump.bin
+usb_intercept.c
+usb_intercept.dylib
