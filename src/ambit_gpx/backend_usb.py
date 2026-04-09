@@ -15,6 +15,7 @@ from ambit_gpx.route_format import (
     Route,
     RoutePoint as FmtRoutePoint,
     decode_routes,
+    decode_waypoints,
     encode_routes,
     route_from_backend,
     route_to_backend,
@@ -143,6 +144,5 @@ class USBBackend:
     def get_waypoints(self) -> list[dict]:
         if self._waypoints_addr is None:
             raise RuntimeError("Waypoints memory area not found in device memory map")
-        # TODO: Implement waypoint binary format parsing
-        # For now, read raw data and return empty if format unknown
-        raise NotImplementedError("USB waypoint parsing not yet implemented")
+        raw = self._usb.read_flash(self._waypoints_addr, self._waypoints_size)
+        return decode_waypoints(raw)

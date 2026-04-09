@@ -69,9 +69,9 @@ def _get_backend(ctx) -> object:
 # ---------------------------------------------------------------------------
 
 @click.group()
-@click.option("--backend", "-b", type=click.Choice(["sds", "usb"]), default="sds",
+@click.option("--backend", "-b", type=click.Choice(["sds", "usb"]), default="usb",
               envvar="AMBIT_BACKEND",
-              help="Communication backend (default: sds, env: AMBIT_BACKEND)")
+              help="Communication backend (default: usb, env: AMBIT_BACKEND)")
 @click.pass_context
 def cli(ctx, backend):
     """Manage GPS routes on a Suunto Ambit3 Peak watch."""

@@ -413,3 +413,79 @@ def route_from_backend(name: str, points: list[dict], distance_m: float = 0.0) -
             name=pname,
         ))
     return Route(name=name, points=route_points, distance_m=distance_m)
+
+
+# ---------------------------------------------------------------------------
+# Waypoint flash format
+# ---------------------------------------------------------------------------
+#
+# The Ambit3 stores named waypoints (route start/end points, POIs) in a
+# separate "Waypoints" flash area.
+#
+# Layout:
+#   [Header]   32 bytes — magic 0x0334, waypoint count, padding
+#   [Records]  N × 52 bytes — one per waypoint
+#
+# Waypoint record (52 bytes):
+#   Offset  Size  Field
+#   0       4     latitude (int32 × 1e-7)
+#   4       4     longitude (int32 × 1e-7)
+#   8       16    name (null-terminated)
+#   24      16    route_name (null-terminated)
+#   40      2     year (uint16 LE)
+#   42      1     month
+#   43      1     day
+#   44      1     hour
+#   45      1     minute
+#   46      1     second
+#   47      1     flag (0=first, 1=second in pair)
+#   48      2     type (uint16 LE, 5=start, 6=end)
+#   50      2     extra (uint16 LE, usually 0)
+# ---------------------------------------------------------------------------
+
+WAYPOINT_HEAD_MAGIC = 0x0334
+WAYPOINT_RECORD_SIZE = 52
+WAYPOINT_HEAD_SIZE = 32
+
+_WAYPOINT_RECORD_FMT = '<ii16s16sHBBBBBBHH'  # 52 bytes
+
+
+def decode_waypoints(data: bytes) -> list[dict]:
+    """
+    Decode binary flash data from the Waypoints area into a list of dicts.
+
+    Each dict has: Latitude, Longitude, Name, RouteName, Type, Flag.
+    Only user waypoints (from the header count) are returned.
+    """
+    if len(data) < WAYPOINT_HEAD_SIZE:
+        raise ValueError(f"Data too short for waypoint header: {len(data)} bytes")
+
+    magic = struct.unpack_from('<H', data, 0)[0]
+    count = struct.unpack_from('<H', data, 2)[0]
+
+    if count == 0:
+        return []
+
+    expected_min = WAYPOINT_HEAD_SIZE + count * WAYPOINT_RECORD_SIZE
+    if len(data) < expected_min:
+        raise ValueError(
+            f"Data too short: {len(data)} bytes, need {expected_min} "
+            f"for {count} waypoints"
+        )
+
+    waypoints = []
+    for i in range(count):
+        off = WAYPOINT_HEAD_SIZE + i * WAYPOINT_RECORD_SIZE
+        vals = struct.unpack_from(_WAYPOINT_RECORD_FMT, data, off)
+        lat_raw, lon_raw = vals[0], vals[1]
+        name = _decode_name(vals[2])
+        route_name = _decode_name(vals[3])
+
+        waypoints.append({
+            "Latitude": lat_raw / COORD_SCALE,
+            "Longitude": lon_raw / COORD_SCALE,
+            "Name": name,
+            "RouteName": route_name,
+        })
+
+    return waypoints
