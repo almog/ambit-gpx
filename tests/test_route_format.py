@@ -1,0 +1,457 @@
+"""
+Tests for route_format.py — binary route encoding/decoding.
+"""
+
+import struct
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from ambit_gpx.route_format import (
+    COORD_SCALE,
+    DISTANCE_SCALE,
+    POINT_TYPE_END,
+    POINT_TYPE_REGULAR,
+    POINT_TYPE_START,
+    ROUTE_INFO_HEAD_SIZE,
+    ROUTE_INFO_SIZE,
+    ROUTE_POINT_SIZE,
+    Route,
+    RoutePoint,
+    decode_routes,
+    encode_routes,
+    route_from_backend,
+    route_to_backend,
+    _encode_coord,
+    _decode_coord,
+    _encode_name,
+    _decode_name,
+)
+
+
+# ---------------------------------------------------------------------------
+# Coordinate encoding
+# ---------------------------------------------------------------------------
+
+class TestCoordEncoding:
+    def test_encode_positive(self):
+        assert _encode_coord(31.2623206) == 312623206
+
+    def test_encode_negative(self):
+        assert _encode_coord(-33.8688) == -338688000
+
+    def test_decode_roundtrip(self):
+        for val in [31.2623206, -33.8688, 0.0, 180.0, -180.0, 60.1699014]:
+            encoded = _encode_coord(val)
+            decoded = _decode_coord(encoded)
+            assert abs(decoded - val) < 1e-7
+
+    def test_zero(self):
+        assert _encode_coord(0.0) == 0
+        assert _decode_coord(0) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Name encoding
+# ---------------------------------------------------------------------------
+
+class TestNameEncoding:
+    def test_encode_short(self):
+        result = _encode_name("Test", 16)
+        assert len(result) == 16
+        assert result[:4] == b"Test"
+        assert result[4] == 0
+
+    def test_encode_max_length(self):
+        result = _encode_name("A" * 20, 16)
+        assert len(result) == 16
+        assert result[:15] == b"A" * 15
+        assert result[15] == 0
+
+    def test_decode_name(self):
+        data = b"Hello\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        assert _decode_name(data) == "Hello"
+
+    def test_roundtrip(self):
+        for name in ["Start", "My Route", "a" * 15, ""]:
+            encoded = _encode_name(name, 16)
+            decoded = _decode_name(encoded)
+            assert decoded == name[:15]
+
+
+# ---------------------------------------------------------------------------
+# Route Point encoding
+# ---------------------------------------------------------------------------
+
+class TestRoutePoint:
+    def test_size(self):
+        from ambit_gpx.route_format import _encode_route_point
+        pt = RoutePoint(latitude=31.0, longitude=35.0, altitude=600, rel_distance=0.0)
+        assert len(_encode_route_point(pt)) == ROUTE_POINT_SIZE
+
+    def test_roundtrip(self):
+        from ambit_gpx.route_format import _encode_route_point, _decode_route_point
+        pt = RoutePoint(
+            latitude=31.2623206,
+            longitude=35.2046743,
+            altitude=600,
+            rel_distance=0.5,
+            point_type=POINT_TYPE_START,
+            name="Start",
+        )
+        encoded = _encode_route_point(pt)
+        decoded = _decode_route_point(encoded)
+        assert abs(decoded.latitude - pt.latitude) < 1e-7
+        assert abs(decoded.longitude - pt.longitude) < 1e-7
+        assert decoded.altitude == pt.altitude
+        assert abs(decoded.rel_distance - pt.rel_distance) < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# Route Info encoding
+# ---------------------------------------------------------------------------
+
+class TestRouteInfo:
+    def test_size(self):
+        from ambit_gpx.route_format import _encode_route_info
+        route = Route(name="Test", points=[
+            RoutePoint(31.0, 35.0, 600, 0.0),
+            RoutePoint(31.1, 35.1, 500, 1.0),
+        ], distance_m=12345.0)
+        assert len(_encode_route_info(route, 0)) == ROUTE_INFO_SIZE
+
+    def test_decode_roundtrip(self):
+        from ambit_gpx.route_format import _encode_route_info, _decode_route_info
+        route = Route(name="My Route", points=[
+            RoutePoint(31.0, 35.0, 600, 0.0),
+            RoutePoint(31.1, 35.1, 500, 1.0),
+        ], distance_m=12345.0)
+        encoded = _encode_route_info(route, 42)
+        name, start_idx, pt_count, dist_m, mid_lat, mid_lon = _decode_route_info(encoded)
+        assert name == "My Route"
+        assert start_idx == 42
+        assert pt_count == 2
+        assert dist_m == 12345
+        assert abs(mid_lat - route.mid_lat) < 1e-6
+        assert abs(mid_lon - route.mid_lon) < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# Full encode/decode round-trip
+# ---------------------------------------------------------------------------
+
+class TestFullRoundtrip:
+    def _make_route(self, name, points_data):
+        pts = []
+        for i, (lat, lon, alt) in enumerate(points_data):
+            rel_dist = i / max(1, len(points_data) - 1)
+            ptype = POINT_TYPE_START if i == 0 else (
+                POINT_TYPE_END if i == len(points_data) - 1 else POINT_TYPE_REGULAR
+            )
+            pts.append(RoutePoint(lat, lon, alt, rel_dist, ptype))
+        return Route(name=name, points=pts, distance_m=1000.0)
+
+    def test_single_route(self):
+        route = self._make_route("Test Route", [
+            (31.2623206, 35.2046743, 600),
+            (31.2625000, 35.2050000, 605),
+            (31.2630000, 35.2060000, 610),
+        ])
+        encoded = encode_routes([route])
+        decoded = decode_routes(encoded)
+        assert len(decoded) == 1
+        assert decoded[0].name == "Test Route"
+        assert decoded[0].point_count == 3
+        assert abs(decoded[0].points[0].latitude - 31.2623206) < 1e-7
+        assert abs(decoded[0].points[0].longitude - 35.2046743) < 1e-7
+        assert decoded[0].points[0].altitude == 600
+
+    def test_multiple_routes(self):
+        routes = [
+            self._make_route("Route A", [
+                (31.0, 35.0, 100),
+                (31.1, 35.1, 200),
+            ]),
+            self._make_route("Route B", [
+                (60.0, 25.0, 30),
+                (60.1, 25.1, 35),
+                (60.2, 25.2, 40),
+            ]),
+        ]
+        encoded = encode_routes(routes)
+        decoded = decode_routes(encoded)
+        assert len(decoded) == 2
+        assert decoded[0].name == "Route A"
+        assert decoded[0].point_count == 2
+        assert decoded[1].name == "Route B"
+        assert decoded[1].point_count == 3
+
+    def test_empty_routes(self):
+        encoded = encode_routes([])
+        decoded = decode_routes(encoded)
+        assert decoded == []
+
+    def test_start_end_types_inferred(self):
+        route = self._make_route("R", [
+            (31.0, 35.0, 100),
+            (31.1, 35.1, 200),
+            (31.2, 35.2, 300),
+        ])
+        encoded = encode_routes([route])
+        decoded = decode_routes(encoded)
+        assert decoded[0].points[0].point_type == POINT_TYPE_START
+        assert decoded[0].points[0].name == "Start"
+        assert decoded[0].points[1].point_type == POINT_TYPE_REGULAR
+        assert decoded[0].points[-1].point_type == POINT_TYPE_END
+        assert decoded[0].points[-1].name == "End"
+
+    def test_large_route(self):
+        """Test with a route close to the 1000-point limit."""
+        pts = [(31.0 + i * 0.001, 35.0 + i * 0.001, 100 + i) for i in range(500)]
+        route = self._make_route("Big Route", pts)
+        encoded = encode_routes([route])
+        decoded = decode_routes(encoded)
+        assert decoded[0].point_count == 500
+        assert abs(decoded[0].points[0].latitude - 31.0) < 1e-7
+        assert abs(decoded[0].points[499].latitude - 31.499) < 1e-7
+
+    def test_data_too_short_raises(self):
+        with pytest.raises(ValueError, match="too short"):
+            decode_routes(b'\x00' * 10)
+
+    def test_binary_size(self):
+        route = self._make_route("Test", [
+            (31.0, 35.0, 100),
+            (31.1, 35.1, 200),
+        ])
+        encoded = encode_routes([route])
+        expected = ROUTE_INFO_HEAD_SIZE + ROUTE_INFO_SIZE + 2 * ROUTE_POINT_SIZE
+        assert len(encoded) == expected
+
+    def test_distance_preserved(self):
+        route = self._make_route("R", [(31.0, 35.0, 100), (31.1, 35.1, 200)])
+        route.distance_m = 54321.0
+        encoded = encode_routes([route])
+        decoded = decode_routes(encoded)
+        assert decoded[0].distance_m == 54321.0
+
+    def test_relative_distance_preserved(self):
+        pts = [
+            RoutePoint(31.0, 35.0, 100, 0.0),
+            RoutePoint(31.05, 35.05, 150, 0.333333),
+            RoutePoint(31.1, 35.1, 200, 0.666667),
+            RoutePoint(31.15, 35.15, 250, 1.0),
+        ]
+        route = Route(name="R", points=pts, distance_m=5000.0)
+        encoded = encode_routes([route])
+        decoded = decode_routes(encoded)
+        for orig, dec in zip(pts, decoded[0].points):
+            assert abs(orig.rel_distance - dec.rel_distance) < 0.001
+
+
+# ---------------------------------------------------------------------------
+# Conversion helpers
+# ---------------------------------------------------------------------------
+
+class TestConversion:
+    def test_route_to_backend(self):
+        route = Route(
+            name="Test",
+            points=[
+                RoutePoint(31.0, 35.0, 100, 0.0, POINT_TYPE_START, "Start"),
+                RoutePoint(31.1, 35.1, 200, 1.0, POINT_TYPE_END, "End"),
+            ],
+            distance_m=1000.0,
+        )
+        header, points = route_to_backend(route, 5)
+        assert header["Id"] == 5
+        assert header["Name"] == "Test"
+        assert header["RoutePointCount"] == 2
+        assert points[0]["Latitude"] == 31.0
+        assert points[0]["Type"] == POINT_TYPE_START
+        assert points[0]["Name"] == "Start"
+        assert points[1]["Type"] == POINT_TYPE_END
+
+    def test_route_from_backend(self):
+        points = [
+            {"Latitude": 31.0, "Longitude": 35.0, "Altitude": 100,
+             "RelativeDistance": 0.0, "Type": 23, "Name": "Start"},
+            {"Latitude": 31.1, "Longitude": 35.1, "Altitude": 200,
+             "RelativeDistance": 1.0, "Type": 24, "Name": "End"},
+        ]
+        route = route_from_backend("My Route", points, distance_m=5000.0)
+        assert route.name == "My Route"
+        assert route.point_count == 2
+        assert route.distance_m == 5000.0
+        assert route.points[0].point_type == POINT_TYPE_START
+        assert route.points[1].latitude == 31.1
+
+    def test_backend_roundtrip(self):
+        points = [
+            {"Latitude": 31.2623206, "Longitude": 35.2046743, "Altitude": 600.0,
+             "RelativeDistance": 0.0, "Type": 23, "Name": "Start"},
+            {"Latitude": 31.2630000, "Longitude": 35.2050000, "Altitude": 610.0,
+             "RelativeDistance": 0.5, "Type": None, "Name": None},
+            {"Latitude": 31.2891294, "Longitude": 35.1907123, "Altitude": 466.0,
+             "RelativeDistance": 1.0, "Type": 24, "Name": "End"},
+        ]
+        route = route_from_backend("Test", points, 3000.0)
+        header, out_points = route_to_backend(route, 1)
+        assert len(out_points) == 3
+        assert out_points[0]["Latitude"] == 31.2623206
+        assert out_points[1]["Type"] is None
+        assert out_points[2]["Name"] == "End"
+
+
+# ---------------------------------------------------------------------------
+# USB Backend integration (mocked USB)
+# ---------------------------------------------------------------------------
+
+class TestUSBBackend:
+    def _make_route_data(self, routes):
+        """Encode routes and return as binary flash data."""
+        return encode_routes(routes)
+
+    def _make_test_routes(self):
+        return [
+            Route(
+                name="Route 1",
+                points=[
+                    RoutePoint(31.0, 35.0, 100, 0.0, POINT_TYPE_START, "Start"),
+                    RoutePoint(31.05, 35.05, 150, 0.5),
+                    RoutePoint(31.1, 35.1, 200, 1.0, POINT_TYPE_END, "End"),
+                ],
+                distance_m=15000.0,
+            ),
+            Route(
+                name="Route 2",
+                points=[
+                    RoutePoint(60.0, 25.0, 30, 0.0, POINT_TYPE_START, "Start"),
+                    RoutePoint(60.1, 25.1, 35, 1.0, POINT_TYPE_END, "End"),
+                ],
+                distance_m=8000.0,
+            ),
+        ]
+
+    def _make_mock_usb(self, routes):
+        """Create a mock AmbitUSB that returns encoded route data."""
+        flash_data = self._make_route_data(routes)
+        # Pad to realistic size
+        flash_data = flash_data + b'\xff' * (130000 - len(flash_data))
+
+        mock_usb = MagicMock()
+        mock_usb.connect.return_value = MagicMock(
+            model="Ambit3 Peak", serial="ABC123", firmware=(2, 4, 17)
+        )
+        mock_usb.get_memory_map.return_value = {
+            "Routes": MagicMock(addr=0x14C080, size=130000),
+            "Waypoints": MagicMock(addr=0x5000, size=1024),
+        }
+        mock_usb.read_flash.return_value = flash_data
+        return mock_usb
+
+    def test_list_routes(self):
+        from ambit_gpx.backend_usb import USBBackend
+        routes = self._make_test_routes()
+        mock_usb = self._make_mock_usb(routes)
+
+        backend = USBBackend.__new__(USBBackend)
+        backend._usb = mock_usb
+        backend._routes_addr = 0x14C080
+        backend._routes_size = 130000
+        backend._waypoints_addr = 0x5000
+        backend._waypoints_size = 1024
+
+        headers = backend.list_routes()
+        assert len(headers) == 2
+        assert headers[0]["Id"] == 1
+        assert headers[0]["Name"] == "Route 1"
+        assert headers[0]["RoutePointCount"] == 3
+        assert headers[1]["Id"] == 2
+        assert headers[1]["Name"] == "Route 2"
+
+    def test_get_route(self):
+        from ambit_gpx.backend_usb import USBBackend
+        routes = self._make_test_routes()
+        mock_usb = self._make_mock_usb(routes)
+
+        backend = USBBackend.__new__(USBBackend)
+        backend._usb = mock_usb
+        backend._routes_addr = 0x14C080
+        backend._routes_size = 130000
+
+        points = backend.get_route(1)
+        assert len(points) == 3
+        assert abs(points[0]["Latitude"] - 31.0) < 1e-7
+        assert points[0]["Type"] == POINT_TYPE_START
+
+    def test_get_route_not_found(self):
+        from ambit_gpx.backend_usb import USBBackend
+        routes = self._make_test_routes()
+        mock_usb = self._make_mock_usb(routes)
+
+        backend = USBBackend.__new__(USBBackend)
+        backend._usb = mock_usb
+        backend._routes_addr = 0x14C080
+        backend._routes_size = 130000
+
+        with pytest.raises(RuntimeError, match="not found"):
+            backend.get_route(99)
+
+    def test_delete_route(self):
+        from ambit_gpx.backend_usb import USBBackend
+        routes = self._make_test_routes()
+        mock_usb = self._make_mock_usb(routes)
+
+        backend = USBBackend.__new__(USBBackend)
+        backend._usb = mock_usb
+        backend._routes_addr = 0x14C080
+        backend._routes_size = 130000
+
+        backend.delete_route(1)
+        mock_usb.write_flash.assert_called_once()
+        written_data = mock_usb.write_flash.call_args[0][1]
+        remaining = decode_routes(written_data)
+        assert len(remaining) == 1
+        assert remaining[0].name == "Route 2"
+
+    def test_delete_all_routes(self):
+        from ambit_gpx.backend_usb import USBBackend
+        routes = self._make_test_routes()
+        mock_usb = self._make_mock_usb(routes)
+
+        backend = USBBackend.__new__(USBBackend)
+        backend._usb = mock_usb
+        backend._routes_addr = 0x14C080
+        backend._routes_size = 130000
+
+        backend.delete_all_routes()
+        mock_usb.write_flash.assert_called_once()
+        written_data = mock_usb.write_flash.call_args[0][1]
+        remaining = decode_routes(written_data)
+        assert len(remaining) == 0
+
+    def test_put_route(self):
+        from ambit_gpx.backend_usb import USBBackend
+        routes = self._make_test_routes()
+        mock_usb = self._make_mock_usb(routes)
+
+        backend = USBBackend.__new__(USBBackend)
+        backend._usb = mock_usb
+        backend._routes_addr = 0x14C080
+        backend._routes_size = 130000
+
+        new_points = [
+            {"Latitude": 48.0, "Longitude": 2.0, "Altitude": 35.0,
+             "RelativeDistance": 0.0, "Type": 23, "Name": "Start"},
+            {"Latitude": 48.1, "Longitude": 2.1, "Altitude": 40.0,
+             "RelativeDistance": 1.0, "Type": 24, "Name": "End"},
+        ]
+        new_id = backend.put_route("Paris Route", new_points)
+        assert new_id == 3
+        mock_usb.write_flash.assert_called_once()
+        written_data = mock_usb.write_flash.call_args[0][1]
+        all_routes = decode_routes(written_data)
+        assert len(all_routes) == 3
+        assert all_routes[2].name == "Paris Route"
+        assert all_routes[2].point_count == 2
