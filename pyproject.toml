@@ -4,10 +4,14 @@ version = "0.1.0"
 description = "Manage GPS routes on a Suunto Ambit3 Peak watch"
 requires-python = ">=3.10"
 dependencies = [
-    "websocket-client>=1.6.0",
     "gpxpy>=1.5.0",
     "click>=8.0.0",
 ]
+
+[project.optional-dependencies]
+usb = ["hidapi>=0.14"]
+sds = ["websocket-client>=1.6.0"]
+all = ["hidapi>=0.14", "websocket-client>=1.6.0"]
 
 [project.scripts]
 ambit-gpx = "ambit_gpx.cli:cli"

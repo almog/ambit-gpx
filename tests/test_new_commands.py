@@ -2,7 +2,6 @@
 Tests for the simplify and waypoints commands.
 """
 
-import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,14 +31,12 @@ def _make_gpx(n_points):
     )
 
 
-def _mock_client(waypoints_body=None):
-    client = MagicMock()
-    client.get_devices.return_value = {"Status": 200, "Body": {"Devices": [SERIAL]}}
-    client.get_waypoints.return_value = {
-        "Status": 200,
-        "Body": waypoints_body or {},
-    }
-    return client
+def _make_mock_backend(waypoints=None):
+    """Create a mock backend for waypoint tests."""
+    backend = MagicMock()
+    backend.get_waypoints.return_value = waypoints or []
+    backend.get_device_info.return_value = {"serial": SERIAL, "model": "Ambit3 Peak", "firmware": "2.4.17"}
+    return backend
 
 
 class TestSimplify:
@@ -63,7 +60,6 @@ class TestSimplify:
         gpx = tmp_path / "big.gpx"
         gpx.write_text(_make_gpx(MAX_POINTS + 500))
         result = runner.invoke(cli, ["simplify", str(gpx)])
-        # Extract the simplified count from output
         for line in result.output.splitlines():
             if "Simplified:" in line:
                 count = int(line.split()[1])
@@ -92,7 +88,6 @@ class TestSimplify:
         gpx = tmp_path / "big.gpx"
         gpx.write_text(_make_gpx(MAX_POINTS + 200))
         result = runner.invoke(cli, ["simplify", str(gpx)])
-        # Should only print stats, not create a file
         assert "Written to" not in result.output
 
     def test_missing_file_exits_nonzero(self, runner):
@@ -117,10 +112,10 @@ class TestWaypoints:
             {"Latitude": 48.8566, "Longitude": 2.3522, "Altitude": 35.0, "Name": "Paris"},
             {"Latitude": 51.5074, "Longitude": -0.1278, "Altitude": 11.0, "Name": "London"},
         ]
-        client = _mock_client({"POIs": wps})
+        backend = _make_mock_backend(waypoints=wps)
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            result = runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         assert result.exit_code == 0
         assert out.exists()
         assert "2 waypoints" in result.output
@@ -128,92 +123,73 @@ class TestWaypoints:
     def test_output_is_valid_gpx_with_waypoints(self, runner, tmp_path):
         import gpxpy
         wps = [{"Latitude": 48.8566, "Longitude": 2.3522, "Altitude": 35.0, "Name": "Paris"}]
-        client = _mock_client({"POIs": wps})
+        backend = _make_mock_backend(waypoints=wps)
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         with open(out) as f:
             parsed = gpxpy.parse(f)
         assert len(parsed.waypoints) == 1
         assert parsed.waypoints[0].name == "Paris"
 
     def test_default_output_filename(self, runner, tmp_path):
-        client = _mock_client({"POIs": [
+        backend = _make_mock_backend(waypoints=[
             {"Latitude": 1.0, "Longitude": 1.0, "Name": "A"},
-        ]})
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
+        ])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
             with runner.isolated_filesystem(temp_dir=tmp_path):
-                result = runner.invoke(cli, ["waypoints"])
+                result = runner.invoke(cli, ["--backend", "sds", "waypoints"])
         assert result.exit_code == 0
 
     def test_empty_waypoints_message(self, runner, tmp_path):
-        client = _mock_client({})
+        backend = _make_mock_backend(waypoints=[])
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            result = runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         assert result.exit_code == 0
         assert "No waypoints" in result.output
         assert not out.exists()
 
     def test_handles_lowercase_keys(self, runner, tmp_path):
         wps = [{"latitude": 48.8566, "longitude": 2.3522, "name": "Paris"}]
-        client = _mock_client({"POIs": wps})
+        backend = _make_mock_backend(waypoints=wps)
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            result = runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         assert result.exit_code == 0
         assert "1 waypoints" in result.output
 
-    def test_handles_waypoints_key(self, runner, tmp_path):
-        wps = [{"Latitude": 48.8566, "Longitude": 2.3522, "Name": "X"}]
-        client = _mock_client({"Waypoints": wps})
-        out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
-        assert "1 waypoints" in result.output
-
     def test_handles_zero_latitude(self, runner, tmp_path):
-        """Waypoint at the equator (lat=0) must not be dropped."""
         wps = [{"Latitude": 0.0, "Longitude": 29.0, "Altitude": 1135.0, "Name": "Equator"}]
-        client = _mock_client({"POIs": wps})
+        backend = _make_mock_backend(waypoints=wps)
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            result = runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         assert result.exit_code == 0
         assert "1 waypoints" in result.output
 
     def test_handles_zero_altitude(self, runner, tmp_path):
-        """Waypoint at sea level (alt=0) must keep altitude=0, not None."""
         import gpxpy
         wps = [{"Latitude": 48.8, "Longitude": 2.3, "Altitude": 0.0, "Name": "Beach"}]
-        client = _mock_client({"POIs": wps})
+        backend = _make_mock_backend(waypoints=wps)
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         with open(out) as f:
             parsed = gpxpy.parse(f)
         assert parsed.waypoints[0].elevation == 0.0
 
-    def test_handles_content_pois_nested_key(self, runner, tmp_path):
-        """POIs nested under Content.POIs should be found."""
-        wps = [{"Latitude": 48.8, "Longitude": 2.3, "Name": "Nested"}]
-        client = _mock_client({"Content": {"POIs": wps}})
-        out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
-        assert "1 waypoints" in result.output
-
     def test_api_error_exits_nonzero(self, runner, tmp_path):
-        client = _mock_client()
-        client.get_waypoints.return_value = {"Status": 500}
+        backend = _make_mock_backend()
+        backend.get_waypoints.side_effect = RuntimeError("Failed")
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            result = runner.invoke(cli, ["waypoints", str(out)])
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            result = runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
         assert result.exit_code != 0
 
-    def test_closes_client(self, runner, tmp_path):
-        client = _mock_client({"POIs": []})
+    def test_closes_backend(self, runner, tmp_path):
+        backend = _make_mock_backend(waypoints=[])
         out = tmp_path / "wps.gpx"
-        with patch("ambit_gpx.cli.connect", return_value=(client, 9701)):
-            runner.invoke(cli, ["waypoints", str(out)])
-        client.close.assert_called_once()
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            runner.invoke(cli, ["--backend", "sds", "waypoints", str(out)])
+        backend.close.assert_called_once()

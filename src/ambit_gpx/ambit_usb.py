@@ -1,0 +1,309 @@
+"""
+Low-level USB HID transport for Suunto Ambit3 Peak.
+
+Handles:
+- HID device open/close (hidapi)
+- NSP packet framing (CRC16-CCITT, multi-packet, sequence numbers)
+- Legacy mode init (required to enable 0x0B flash commands)
+- Flash memory read/write
+- Memory map discovery (SBEM 0x0B21)
+
+Derived from proven POC 4/5 code.
+"""
+
+from __future__ import annotations
+
+import struct
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+
+import hid
+
+VID = 0x1493
+PID = 0x001B
+PKT_SIZE = 64
+MP_FIRST = 0x5D
+MP_NEXT = 0x5E
+
+# Commands
+CMD_DEVICE_INFO = 0x0000
+CMD_DATA_WRITE = 0x0B16
+CMD_LOG_READ = 0x0B17
+CMD_WRITE_START = 0x0B1B
+CMD_COMPACT_SERIAL = 0x0B1E
+CMD_MEMORY_MAP = 0x0B21
+
+
+@dataclass
+class MemArea:
+    name: str
+    addr: int
+    size: int
+    checksum: str
+
+
+@dataclass
+class DeviceInfo:
+    model: str
+    serial: str
+    firmware: tuple[int, int, int]
+
+
+def crc16_ccitt_false(data: bytes, init: int = 0xFFFF) -> int:
+    crc = init
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else crc << 1
+            crc &= 0xFFFF
+    return crc
+
+
+def _build_packets(cmd: int, data: bytes = b"", seq: int = 0,
+                   send_recv: int = 5, fmt: int = 9) -> list[bytes]:
+    """Build one or more HID packets for a command."""
+    datalen = len(data)
+    total_parts = 1
+    if datalen > 42:
+        total_parts = 1 + ((datalen - 42 + 53) // 54)
+
+    packets = []
+
+    # First packet (0x5D)
+    pkt = bytearray(PKT_SIZE)
+    chunk_len = min(42, datalen)
+    pkt[0] = 0x3F
+    pkt[1] = chunk_len + 12 + 8
+    pkt[2] = MP_FIRST
+    pkt[3] = chunk_len + 12
+    struct.pack_into("<H", pkt, 4, total_parts)
+    struct.pack_into(">H", pkt, 8, cmd)
+    struct.pack_into("<H", pkt, 10, send_recv)
+    struct.pack_into("<H", pkt, 12, fmt)
+    struct.pack_into("<H", pkt, 14, seq)
+    struct.pack_into("<I", pkt, 16, datalen)
+    if data:
+        pkt[20:20 + chunk_len] = data[:chunk_len]
+    hdr_crc = crc16_ccitt_false(bytes(pkt[2:6]))
+    struct.pack_into("<H", pkt, 6, hdr_crc)
+    ml = chunk_len + 12
+    pay_crc = crc16_ccitt_false(bytes(pkt[8:8 + ml]), init=hdr_crc)
+    struct.pack_into("<H", pkt, chunk_len + 12 + 8, pay_crc)
+    packets.append(bytes(pkt))
+
+    # Continuation packets (0x5E)
+    offset = chunk_len
+    for i in range(1, total_parts):
+        pkt = bytearray(PKT_SIZE)
+        remaining = datalen - offset
+        chunk_len = min(54, remaining)
+        pkt[0] = 0x3F
+        pkt[1] = chunk_len + 8
+        pkt[2] = MP_NEXT
+        pkt[3] = chunk_len
+        struct.pack_into("<H", pkt, 4, i)
+        hdr_crc = crc16_ccitt_false(bytes(pkt[2:6]))
+        struct.pack_into("<H", pkt, 6, hdr_crc)
+        pkt[8:8 + chunk_len] = data[offset:offset + chunk_len]
+        pay_crc = crc16_ccitt_false(bytes(pkt[8:8 + chunk_len]), init=hdr_crc)
+        struct.pack_into("<H", pkt, chunk_len + 8, pay_crc)
+        packets.append(bytes(pkt))
+        offset += chunk_len
+
+    return packets
+
+
+def _parse_sbem_tlv(data: bytes) -> list[tuple[int, bytes]]:
+    """Parse SBEM TLV entries."""
+    entries = []
+    pos = 0
+    while pos < len(data) - 1:
+        tid = data[pos]
+        tlen = data[pos + 1]
+        pos += 2
+        if tlen == 0xFF and pos + 4 <= len(data):
+            tlen = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+        if pos + tlen > len(data):
+            break
+        entries.append((tid, data[pos:pos + tlen]))
+        pos += tlen
+    return entries
+
+
+class AmbitUSB:
+    """Low-level USB HID connection to Suunto Ambit3 Peak."""
+
+    def __init__(self):
+        self._dev: hid.device | None = None
+        self._seq: int = 0
+
+    def connect(self, vid: int = VID, pid: int = PID, kill_sds: bool = True) -> DeviceInfo:
+        """Open HID device with legacy mode init. Returns device info."""
+        if kill_sds:
+            self._kill_sds()
+
+        self._dev = hid.device()
+        self._dev.open(vid, pid)
+        self._dev.set_nonblocking(0)
+        self._seq = 0
+
+        # Legacy mode device_info — REQUIRED to enable 0x0B commands
+        _, sr, data = self.send_command(
+            CMD_DEVICE_INFO,
+            data=bytes([0x02, 0x48, 0x03, 0x00]),
+            send_recv=1, fmt=0,
+        )
+        if sr != 2:
+            raise RuntimeError(f"Legacy init failed: sr={sr} (expected 2)")
+
+        return self._parse_device_info(data)
+
+    def close(self, restart_sds: bool = True) -> None:
+        """Close HID device."""
+        if self._dev:
+            self._dev.close()
+            self._dev = None
+        if restart_sds:
+            self._restart_sds()
+
+    def send_command(self, cmd: int, data: bytes = b"",
+                     send_recv: int = 5, fmt: int = 9,
+                     timeout_ms: int = 5000) -> tuple[int | None, int | None, bytes]:
+        """Send command, receive full multi-packet response. Returns (cmd_echo, sr, payload)."""
+        packets = _build_packets(cmd, data, self._seq, send_recv, fmt)
+        for pkt in packets:
+            self._dev.write(b'\x00' + pkt)
+        self._seq += 1
+
+        all_data = b""
+        parts_expected = 1
+        parts_read = 0
+        cmd_echo = None
+        sr = None
+        payload_len = 0
+
+        while parts_read < parts_expected:
+            raw = self._dev.read(PKT_SIZE, timeout_ms=timeout_ms)
+            if not raw:
+                if parts_read == 0:
+                    return None, None, b""
+                break
+            rpkt = bytes(raw)
+            pkt_type = rpkt[2]
+
+            if pkt_type == MP_FIRST:
+                parts_expected = struct.unpack_from("<H", rpkt, 4)[0]
+                cmd_echo = struct.unpack_from(">H", rpkt, 8)[0]
+                sr = struct.unpack_from("<H", rpkt, 10)[0]
+                payload_len = struct.unpack_from("<I", rpkt, 16)[0]
+                chunk = min(42, payload_len)
+                all_data = bytes(rpkt[20:20 + chunk])
+                parts_read = 1
+            elif pkt_type == MP_NEXT:
+                remaining = payload_len - len(all_data)
+                chunk = min(54, remaining)
+                all_data += bytes(rpkt[8:8 + chunk])
+                parts_read += 1
+
+        return cmd_echo, sr, all_data
+
+    def read_flash(self, addr: int, length: int) -> bytes:
+        """Read data from flash memory via 0x0B17. Returns raw bytes (no 8-byte echo header)."""
+        # Read in chunks to avoid oversized responses
+        chunk_size = 512
+        result = b""
+        remaining = length
+        cur_addr = addr
+
+        while remaining > 0:
+            read_len = min(chunk_size, remaining)
+            payload = struct.pack("<II", cur_addr, read_len)
+            cmd_echo, sr, data = self.send_command(CMD_LOG_READ, payload)
+            if sr != 10:
+                raise RuntimeError(f"Flash read failed at 0x{cur_addr:08x}: sr={sr}")
+            # Response has 8-byte echo header (addr + len), then data
+            if len(data) > 8:
+                result += data[8:]
+            else:
+                result += data
+            cur_addr += read_len
+            remaining -= read_len
+
+        return result[:length]
+
+    def write_flash(self, addr: int, data: bytes) -> None:
+        """Write data to flash memory via 0x0B1B (start) + 0x0B16 (chunks)."""
+        # Send write_start
+        _, sr, _ = self.send_command(CMD_WRITE_START)
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"Write start failed: sr={sr}")
+
+        # Write in chunks
+        chunk_size = 512
+        offset = 0
+        while offset < len(data):
+            chunk = data[offset:offset + chunk_size]
+            payload = struct.pack("<II", addr + offset, len(chunk)) + chunk
+            _, sr, _ = self.send_command(CMD_DATA_WRITE, payload)
+            if sr is not None and sr != 10:
+                raise RuntimeError(f"Flash write failed at 0x{addr + offset:08x}: sr={sr}")
+            offset += len(chunk)
+
+    def get_memory_map(self) -> dict[str, MemArea]:
+        """Read flash memory map via 0x0B21. Returns {name: MemArea}."""
+        _, sr, data = self.send_command(CMD_MEMORY_MAP, b'\x00\x00\x00\x00')
+        if sr != 10 or not data:
+            raise RuntimeError(f"Memory map read failed: sr={sr}")
+
+        sbem_offset = data.find(b'SBEM0102')
+        if sbem_offset < 0:
+            raise RuntimeError("No SBEM header in memory map response")
+
+        entries = _parse_sbem_tlv(data[sbem_offset + 8:])
+        areas = {}
+        for tid, tdata in entries:
+            if tid == 0x4A:
+                null_pos = tdata.index(0)
+                name = tdata[:null_pos].decode('utf-8', errors='replace')
+                pos = null_pos + 1
+                null_pos2 = tdata.index(0, pos)
+                checksum = tdata[pos:null_pos2].decode('ascii', errors='replace')
+                pos = null_pos2 + 1
+                addr = struct.unpack_from("<I", tdata, pos)[0]
+                size = struct.unpack_from("<I", tdata, pos + 4)[0]
+                areas[name] = MemArea(name=name, addr=addr, size=size, checksum=checksum)
+
+        return areas
+
+    def _parse_device_info(self, data: bytes) -> DeviceInfo:
+        model = data[:16].split(b'\x00')[0].decode('ascii', errors='replace') if data else ""
+        serial = ""
+        if len(data) >= 32:
+            serial = data[16:32].split(b'\x00')[0].decode('ascii', errors='replace')
+        fw = (0, 0, 0)
+        if len(data) >= 36:
+            fw = (data[32], data[33], data[34])
+        return DeviceInfo(model=model, serial=serial, firmware=fw)
+
+    @staticmethod
+    def _kill_sds():
+        result = subprocess.run(["pgrep", "-f", "SDSApplicationServer"], capture_output=True)
+        if result.returncode == 0:
+            pids = result.stdout.decode().strip().split()
+            subprocess.run(["kill", "-9"] + pids)
+            time.sleep(0.5)
+
+    @staticmethod
+    def _restart_sds():
+        sds_path = "/Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer"
+        try:
+            subprocess.Popen(
+                [sds_path, "9701"],
+                cwd="/Applications/Suuntolink.app/Contents/Resources/app",
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except FileNotFoundError:
+            pass  # Suuntolink not installed, that's fine

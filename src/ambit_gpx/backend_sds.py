@@ -1,0 +1,160 @@
+"""
+SDS WebSocket backend — wraps the existing sds_client.py to conform to AmbitBackend.
+
+Requires SDSApplicationServer (from Suuntolink) running on macOS.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+from ambit_gpx.backend import AmbitBackend, DeviceInfo, RouteHeader, RoutePoint
+from ambit_gpx.gpx_convert import build_sds_payload
+from ambit_gpx.sds_client import SDSClient, connect
+
+CACHE_PATH = os.path.expanduser("~/.ambit-gpx/routes.json")
+
+
+def _load_cache() -> dict:
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _save_cache(cache: dict):
+    os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+    with open(CACHE_PATH, "w", encoding="utf-8") as f:
+        json.dump(cache, f, indent=2)
+
+
+class SDSBackend:
+    """AmbitBackend implementation using SDSApplicationServer WebSocket."""
+
+    def __init__(self):
+        self._client: SDSClient | None = None
+        self._serial: str | None = None
+
+    def connect(self) -> None:
+        client, port = connect(auto_start=True)
+        resp = client.get_devices()
+        if resp.get("Status") != 200:
+            client.close()
+            raise RuntimeError("Could not reach connected devices via SDS")
+        serials = (resp.get("Body") or {}).get("Devices", [])
+        if not serials:
+            client.close()
+            raise RuntimeError("No watch connected")
+        self._client = client
+        self._serial = serials[0]
+
+    def close(self) -> None:
+        if self._client:
+            self._client.close()
+            self._client = None
+
+    def get_device_info(self) -> DeviceInfo:
+        return DeviceInfo(serial=self._serial or "", model="Ambit3 Peak", firmware="")
+
+    def list_routes(self) -> list[RouteHeader]:
+        resp = self._client.get_route_list(self._serial)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Failed to list routes (status {resp.get('Status')})")
+        ids = (resp.get("Body") or {}).get("Content", {}).get("ids") or []
+        cache = _load_cache().get(self._serial, {})
+        headers = []
+        for rid in ids:
+            r = self._client.get_route(self._serial, rid)
+            pts = len((r.get("Body") or {}).get("RoutePoints") or []) if r.get("Status") == 200 else 0
+            name = cache.get(str(rid), "")
+            headers.append(RouteHeader(Id=rid, Name=name, RoutePointCount=pts))
+        return headers
+
+    def get_route(self, route_id: int) -> list[RoutePoint]:
+        resp = self._client.get_route(self._serial, route_id)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Failed to get route {route_id} (status {resp.get('Status')})")
+        raw_points = (resp.get("Body") or {}).get("RoutePoints") or []
+        return [
+            RoutePoint(
+                Latitude=p.get("Latitude", p.get("latitude", 0.0)),
+                Longitude=p.get("Longitude", p.get("longitude", 0.0)),
+                Altitude=p.get("Altitude", p.get("altitude", 0.0)),
+                RelativeDistance=p.get("RelativeDistance", p.get("relativeDistance", 0.0)),
+                Type=p.get("Type", p.get("type")),
+                Name=p.get("Name", p.get("name")),
+            )
+            for p in raw_points
+        ]
+
+    def put_route(self, name: str, points: list[RoutePoint]) -> int:
+        existing_ids = set(
+            (self._client.get_route_list(self._serial).get("Body") or {})
+            .get("Content", {}).get("ids") or []
+        )
+        new_id = 1
+        while new_id in existing_ids:
+            new_id += 1
+        if len(existing_ids) >= 50:
+            raise RuntimeError("Watch already has 50 routes (maximum)")
+
+        payload = build_sds_payload(name, points, route_id=new_id)
+        resp = self._client.put_route(self._serial, payload)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Upload failed (status {resp.get('Status')})")
+
+        cache = _load_cache()
+        cache.setdefault(self._serial, {})[str(new_id)] = name
+        _save_cache(cache)
+        return new_id
+
+    def delete_route(self, route_id: int) -> None:
+        existing_ids = set(
+            (self._client.get_route_list(self._serial).get("Body") or {})
+            .get("Content", {}).get("ids") or []
+        )
+        if route_id not in existing_ids:
+            raise RuntimeError(f"Route {route_id} not found on watch")
+
+        remaining_ids = sorted(i for i in existing_ids if i != route_id)
+        remaining_routes = []
+        cache = _load_cache()
+        serial_cache = cache.setdefault(self._serial, {})
+
+        for rid in remaining_ids:
+            r = self._client.get_route(self._serial, rid)
+            if r.get("Status") != 200:
+                raise RuntimeError(f"Could not fetch route {rid} for delete")
+            points = (r.get("Body") or {}).get("RoutePoints") or []
+            name = serial_cache.get(str(rid), f"Route {rid}")
+            serial_cache[str(rid)] = name
+            remaining_routes.append(build_sds_payload(name, points, route_id=rid))
+
+        resp = self._client.post_routes(self._serial, remaining_routes)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Delete failed (status {resp.get('Status')})")
+        serial_cache.pop(str(route_id), None)
+        _save_cache(cache)
+
+    def delete_all_routes(self) -> None:
+        resp = self._client.post_routes(self._serial, [])
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Delete all failed (status {resp.get('Status')})")
+        cache = _load_cache()
+        cache.pop(self._serial, None)
+        _save_cache(cache)
+
+    def get_waypoints(self) -> list[dict]:
+        resp = self._client.get_waypoints(self._serial)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Failed to get waypoints (status {resp.get('Status')})")
+        body = resp.get("Body") or {}
+        return (
+            body.get("POIs")
+            or body.get("Waypoints")
+            or body.get("Content", {}).get("POIs")
+            or body.get("Content", {}).get("Waypoints")
+            or []
+        )
