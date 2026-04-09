@@ -1,7 +1,11 @@
 """
 Tests for route_format.py — binary route encoding/decoding.
+
+Validates the Ambit3 binary flash format: 32-byte header, 52-byte route
+infos with midpoint-relative coordinates, 12-byte points.
 """
 
+import math
 import struct
 from unittest.mock import MagicMock, patch
 
@@ -9,10 +13,12 @@ import pytest
 
 from ambit_gpx.route_format import (
     COORD_SCALE,
-    DISTANCE_SCALE,
+    MAX_ROUTE_SLOTS,
+    METERS_PER_DEGREE,
     POINT_TYPE_END,
     POINT_TYPE_REGULAR,
     POINT_TYPE_START,
+    RELDIST_SCALE,
     ROUTE_INFO_HEAD_SIZE,
     ROUTE_INFO_SIZE,
     ROUTE_POINT_SIZE,
@@ -22,15 +28,17 @@ from ambit_gpx.route_format import (
     encode_routes,
     route_from_backend,
     route_to_backend,
-    _encode_coord,
+    _abs_to_rel,
     _decode_coord,
-    _encode_name,
     _decode_name,
+    _encode_coord,
+    _encode_name,
+    _rel_to_abs,
 )
 
 
 # ---------------------------------------------------------------------------
-# Coordinate encoding
+# Coordinate encoding (int32 × 1e-7 for route info midpoints)
 # ---------------------------------------------------------------------------
 
 class TestCoordEncoding:
@@ -80,17 +88,57 @@ class TestNameEncoding:
 
 
 # ---------------------------------------------------------------------------
-# Route Point encoding
+# Relative coordinate conversion
+# ---------------------------------------------------------------------------
+
+class TestRelativeCoords:
+    def test_abs_to_rel_and_back(self):
+        mid_lat, mid_lon = 32.0881500, 34.7859000
+        lat, lon = 32.0852972, 34.7817999
+        x_rel, y_rel = _abs_to_rel(lat, lon, mid_lat, mid_lon)
+        lat2, lon2 = _rel_to_abs(x_rel, y_rel, mid_lat, mid_lon)
+        assert abs(lat2 - lat) < 0.0001  # ~11m precision
+        assert abs(lon2 - lon) < 0.0001
+
+    def test_zero_offset(self):
+        mid_lat, mid_lon = 45.0, 10.0
+        x, y = _abs_to_rel(mid_lat, mid_lon, mid_lat, mid_lon)
+        assert x == 0
+        assert y == 0
+
+    def test_north_positive(self):
+        """Points north of midpoint have positive y_rel."""
+        x, y = _abs_to_rel(45.001, 10.0, 45.0, 10.0)
+        assert y > 0
+        assert x == 0
+
+    def test_east_positive(self):
+        """Points east of midpoint have positive x_rel."""
+        x, y = _abs_to_rel(45.0, 10.001, 45.0, 10.0)
+        assert x > 0
+        assert y == 0
+
+    def test_known_values(self):
+        """Verified against real flash dump: Route 1 P0."""
+        mid_lat, mid_lon = 32.0881500, 34.7859000
+        x, y = _abs_to_rel(32.0852972, 34.7817999, mid_lat, mid_lon)
+        assert x == -386
+        assert y == -317
+
+
+# ---------------------------------------------------------------------------
+# Route Point encoding (12 bytes, relative coords)
 # ---------------------------------------------------------------------------
 
 class TestRoutePoint:
     def test_size(self):
         from ambit_gpx.route_format import _encode_route_point
         pt = RoutePoint(latitude=31.0, longitude=35.0, altitude=600, rel_distance=0.0)
-        assert len(_encode_route_point(pt)) == ROUTE_POINT_SIZE
+        assert len(_encode_route_point(pt, 31.0, 35.0)) == ROUTE_POINT_SIZE
 
     def test_roundtrip(self):
         from ambit_gpx.route_format import _encode_route_point, _decode_route_point
+        mid_lat, mid_lon = 31.262, 35.205
         pt = RoutePoint(
             latitude=31.2623206,
             longitude=35.2046743,
@@ -99,16 +147,17 @@ class TestRoutePoint:
             point_type=POINT_TYPE_START,
             name="Start",
         )
-        encoded = _encode_route_point(pt)
-        decoded = _decode_route_point(encoded)
-        assert abs(decoded.latitude - pt.latitude) < 1e-7
-        assert abs(decoded.longitude - pt.longitude) < 1e-7
+        encoded = _encode_route_point(pt, mid_lat, mid_lon)
+        decoded = _decode_route_point(encoded, mid_lat, mid_lon)
+        # Relative encoding has ~1m precision, so tolerance is ~0.00001 degrees
+        assert abs(decoded.latitude - pt.latitude) < 0.0001
+        assert abs(decoded.longitude - pt.longitude) < 0.0001
         assert decoded.altitude == pt.altitude
-        assert abs(decoded.rel_distance - pt.rel_distance) < 1e-6
+        assert abs(decoded.rel_distance - pt.rel_distance) < 0.001
 
 
 # ---------------------------------------------------------------------------
-# Route Info encoding
+# Route Info encoding (52 bytes)
 # ---------------------------------------------------------------------------
 
 class TestRouteInfo:
@@ -162,8 +211,9 @@ class TestFullRoundtrip:
         assert len(decoded) == 1
         assert decoded[0].name == "Test Route"
         assert decoded[0].point_count == 3
-        assert abs(decoded[0].points[0].latitude - 31.2623206) < 1e-7
-        assert abs(decoded[0].points[0].longitude - 35.2046743) < 1e-7
+        # Relative encoding has ~1m precision
+        assert abs(decoded[0].points[0].latitude - 31.2623206) < 0.0001
+        assert abs(decoded[0].points[0].longitude - 35.2046743) < 0.0001
         assert decoded[0].points[0].altitude == 600
 
     def test_multiple_routes(self):
@@ -212,8 +262,8 @@ class TestFullRoundtrip:
         encoded = encode_routes([route])
         decoded = decode_routes(encoded)
         assert decoded[0].point_count == 500
-        assert abs(decoded[0].points[0].latitude - 31.0) < 1e-7
-        assert abs(decoded[0].points[499].latitude - 31.499) < 1e-7
+        assert abs(decoded[0].points[0].latitude - 31.0) < 0.001
+        assert abs(decoded[0].points[499].latitude - 31.499) < 0.001
 
     def test_data_too_short_raises(self):
         with pytest.raises(ValueError, match="too short"):
@@ -225,7 +275,8 @@ class TestFullRoundtrip:
             (31.1, 35.1, 200),
         ])
         encoded = encode_routes([route])
-        expected = ROUTE_INFO_HEAD_SIZE + ROUTE_INFO_SIZE + 2 * ROUTE_POINT_SIZE
+        # header + 50 info slots + 2 points
+        expected = ROUTE_INFO_HEAD_SIZE + MAX_ROUTE_SLOTS * ROUTE_INFO_SIZE + 2 * ROUTE_POINT_SIZE
         assert len(encoded) == expected
 
     def test_distance_preserved(self):
@@ -247,6 +298,20 @@ class TestFullRoundtrip:
         decoded = decode_routes(encoded)
         for orig, dec in zip(pts, decoded[0].points):
             assert abs(orig.rel_distance - dec.rel_distance) < 0.001
+
+    def test_coordinate_precision(self):
+        """Verify that encode→decode preserves coords within ~12m (1 metre int rounding)."""
+        route = self._make_route("Precision", [
+            (32.0852972, 34.7817999, 20),
+            (32.0876500, 34.7838500, 24),
+            (32.0910028, 34.7900001, 28),
+        ])
+        encoded = encode_routes([route])
+        decoded = decode_routes(encoded)
+        for orig, dec in zip(route.points, decoded[0].points):
+            # 1 metre ≈ 0.000009 degrees
+            assert abs(orig.latitude - dec.latitude) < 0.0001
+            assert abs(orig.longitude - dec.longitude) < 0.0001
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +447,8 @@ class TestUSBBackend:
 
         points = backend.get_route(1)
         assert len(points) == 3
-        assert abs(points[0]["Latitude"] - 31.0) < 1e-7
+        # Relative encoding has ~1m precision
+        assert abs(points[0]["Latitude"] - 31.0) < 0.001
         assert points[0]["Type"] == POINT_TYPE_START
 
     def test_get_route_not_found(self):
@@ -455,3 +521,44 @@ class TestUSBBackend:
         assert len(all_routes) == 3
         assert all_routes[2].name == "Paris Route"
         assert all_routes[2].point_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Validation against real flash dump (if available)
+# ---------------------------------------------------------------------------
+
+class TestRealFlashValidation:
+    """Validate encoding against real flash dump data."""
+
+    def test_known_route1_point0(self):
+        """Route 1 P0 from real flash: x=-386, y=-317, alt=20, rdist=0."""
+        mid_lat, mid_lon = 32.0881500, 34.7859000
+        pt = RoutePoint(32.0852972, 34.7817999, 20, 0.0)
+        from ambit_gpx.route_format import _encode_route_point
+        encoded = _encode_route_point(pt, mid_lat, mid_lon)
+        x_rel, y_rel, alt, rdist = struct.unpack('<iihH', encoded)
+        assert x_rel == -386
+        assert y_rel == -317
+        assert alt == 20
+        assert rdist == 0
+
+    def test_known_route1_point3(self):
+        """Route 1 P3 from real flash: x=386, y=317, alt=28, rdist=65535."""
+        mid_lat, mid_lon = 32.0881500, 34.7859000
+        pt = RoutePoint(32.0910028, 34.7900001, 28, 1.0)
+        from ambit_gpx.route_format import _encode_route_point
+        encoded = _encode_route_point(pt, mid_lat, mid_lon)
+        x_rel, y_rel, alt, rdist = struct.unpack('<iihH', encoded)
+        assert x_rel == 386
+        assert y_rel == 317
+        assert alt == 28
+        assert rdist == 65535
+
+    def test_route_info_size_is_52(self):
+        assert ROUTE_INFO_SIZE == 52
+
+    def test_route_point_size_is_12(self):
+        assert ROUTE_POINT_SIZE == 12
+
+    def test_max_slots_is_50(self):
+        assert MAX_ROUTE_SLOTS == 50

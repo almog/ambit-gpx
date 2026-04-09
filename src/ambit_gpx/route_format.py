@@ -4,23 +4,22 @@ Binary route format for Suunto Ambit3 Peak flash memory.
 The Ambit3 stores routes in a dedicated flash memory area ("Routes")
 whose address is discovered via the 0x0B21 memory map command.
 
-Format hypothesis (derived from openambit's libambit.h and packed structs):
+Validated format (derived from real flash dump analysis + SDS reference data):
 
-  [Route Info Header]    32 bytes — route/point counts, checksum, flags
-  [Route Info × N]       64 bytes each — name, point range, distance, bounds
-  [Route Points × M]    16 bytes each — lat, lon, altitude, distance
+  [Route Info Header]    32 bytes — magic, route/point counts, checksum
+  [Route Info Slots]     50 × 52 bytes — pre-allocated, only route_count used
+  [Route Points × M]    12 bytes each — x_rel, y_rel, altitude, rel_distance
 
-Coordinate encoding: int32 × 1e-7 degrees (standard for GPS, confirmed by openambit)
-Altitude: int32 metres
-Distance: uint32 relative (0 = start, 1000000 = end)
+Coordinates are stored as signed int32 metre offsets from each route's
+midpoint (mid_lat, mid_lon).  Conversion uses 111120 m/degree (same
+constant as openambit).
 
-NOTE: This format is a hypothesis based on the original Ambit's packed format.
-The Ambit3 may differ. Run poc7_format_discovery.py to validate against real
-flash data and update this module accordingly.
+Checksum: CRC16-CCITT-FALSE over used route infos + point data.
 """
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
 
@@ -31,15 +30,17 @@ from ambit_gpx.ambit_usb import crc16_ccitt_false
 # Constants
 # ---------------------------------------------------------------------------
 
-COORD_SCALE = 10_000_000          # lat/lon stored as int32 × 1e-7
-DISTANCE_SCALE = 1_000_000        # RelativeDistance 0.0–1.0 → 0–1000000
+COORD_SCALE = 10_000_000          # lat/lon stored as int32 × 1e-7 in route info
+METERS_PER_DEGREE = 111_120       # metres per degree of latitude (openambit)
+RELDIST_SCALE = 65_535            # RelativeDistance 0.0–1.0 → u16 0–65535
 ROUTE_NAME_LEN = 16               # null-terminated, max 15 chars
 ROUTE_INFO_HEAD_SIZE = 32
-ROUTE_INFO_SIZE = 64
-ROUTE_POINT_SIZE = 16
+ROUTE_INFO_SIZE = 52
+ROUTE_POINT_SIZE = 12
+MAX_ROUTE_SLOTS = 50              # pre-allocated route info slots in flash
 
-# Magic value from openambit's route_init (htole16(12296) = 0x3008)
-ROUTE_HEAD_MAGIC = 12296
+# Header magic (0x340C)
+ROUTE_HEAD_MAGIC = 0x340C
 
 # Route point types (from SDS JSON)
 POINT_TYPE_START = 23
@@ -72,22 +73,6 @@ class Route:
     @property
     def point_count(self) -> int:
         return len(self.points)
-
-    @property
-    def start_lat(self) -> float:
-        return self.points[0].latitude if self.points else 0.0
-
-    @property
-    def start_lon(self) -> float:
-        return self.points[0].longitude if self.points else 0.0
-
-    @property
-    def end_lat(self) -> float:
-        return self.points[-1].latitude if self.points else 0.0
-
-    @property
-    def end_lon(self) -> float:
-        return self.points[-1].longitude if self.points else 0.0
 
     @property
     def mid_lat(self) -> float:
@@ -132,78 +117,97 @@ def _decode_name(data: bytes) -> str:
     return data.decode('utf-8', errors='replace')
 
 
+def _abs_to_rel(lat: float, lon: float, mid_lat: float, mid_lon: float) -> tuple[int, int]:
+    """Convert absolute lat/lon to relative (x_rel, y_rel) in metres."""
+    y_rel = round((lat - mid_lat) * METERS_PER_DEGREE)
+    x_rel = round((lon - mid_lon) * METERS_PER_DEGREE * math.cos(math.radians(mid_lat)))
+    return x_rel, y_rel
+
+
+def _rel_to_abs(x_rel: int, y_rel: int, mid_lat: float, mid_lon: float) -> tuple[float, float]:
+    """Convert relative (x_rel, y_rel) metres to absolute lat/lon."""
+    lat = mid_lat + y_rel / METERS_PER_DEGREE
+    lon = mid_lon + x_rel / (METERS_PER_DEGREE * math.cos(math.radians(mid_lat)))
+    return lat, lon
+
+
 # ---------------------------------------------------------------------------
 # Route Info Header (32 bytes)
 # ---------------------------------------------------------------------------
 #
 # Offset  Size  Field
-# 0       2     magic (12296 = 0x3008)
-# 2       1     unknown2 (0)
-# 3       1     unknown3 (1)
+# 0       2     magic (0x340C)
+# 2       1     unknown (0)
+# 3       1     unknown (1)
 # 4       2     route_count
-# 6       4     total_routepoint_count
-# 10      2     checksum (CRC16-CCITT over route_info + routepoint data)
-# 12      20    reserved (zeros)
+# 6       2     reserved (0)
+# 8       4     total_routepoint_count
+# 12      2     checksum (CRC16-CCITT-FALSE over used route infos + point data)
+# 14      2     unknown (1)
+# 16      16    reserved (zeros)
 # ---------------------------------------------------------------------------
 
-_ROUTE_INFO_HEAD_FMT = '<HBBHIH10H'  # 32 bytes
+_ROUTE_INFO_HEAD_FMT = '<HBBHHIHH4I'  # 32 bytes
 
 
 def _encode_route_info_head(route_count: int, total_points: int, checksum: int) -> bytes:
     return struct.pack(
         _ROUTE_INFO_HEAD_FMT,
         ROUTE_HEAD_MAGIC,   # magic
-        0,                  # unknown2
-        1,                  # unknown3
+        0,                  # unknown
+        1,                  # unknown
         route_count,
+        0,                  # reserved
         total_points,
         checksum & 0xFFFF,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  # reserved
+        1,                  # unknown
+        0, 0, 0, 0,        # reserved (16 bytes)
     )
 
 
 def _decode_route_info_head(data: bytes) -> tuple[int, int, int]:
     """Returns (route_count, total_point_count, checksum)."""
     vals = struct.unpack_from(_ROUTE_INFO_HEAD_FMT, data, 0)
-    route_count = vals[3]
-    total_points = vals[4]
-    checksum = vals[5]
+    route_count = vals[3]     # index 3 = route_count
+    total_points = vals[5]    # index 5 = total_routepoint_count
+    checksum = vals[6]        # index 6 = checksum
     return route_count, total_points, checksum
 
 
 # ---------------------------------------------------------------------------
-# Route Info (64 bytes per route)
+# Route Info (52 bytes per route)
 # ---------------------------------------------------------------------------
 #
 # Offset  Size  Field
 # 0       16    name (null-terminated)
-# 16      4     routepoint_start_index
-# 20      4     routepoint_count
-# 24      4     distance (metres, uint32)
-# 28      4     mid_latitude (int32 × 1e-7)
-# 32      4     mid_longitude (int32 × 1e-7)
-# 36      4     max_x (east bound relative, int32)
-# 40      4     max_y (north bound relative, int32)
-# 44      2     unknown1
-# 46      2     unknown2
-# 48      2     unknown3
-# 50      14    reserved
+# 16      4     routepoint_start_index (u32)
+# 20      2     routepoint_count (u16)
+# 22      4     distance (metres, u32)
+# 26      4     mid_latitude (int32 × 1e-7)
+# 30      4     mid_longitude (int32 × 1e-7)
+# 34      4     max_x (east bound, metres from midpoint, i32)
+# 38      4     max_y (north bound, metres from midpoint, i32)
+# 42      2     unknown1 (5)
+# 44      2     unknown2 (6)
+# 46      6     reserved (zeros)
 # ---------------------------------------------------------------------------
 
-_ROUTE_INFO_FMT = '<16sIIIiiiiHHH7H'  # 64 bytes
+_ROUTE_INFO_FMT = '<16sIHIiiiiHH6s'  # 52 bytes
 
 
 def _encode_route_info(route: Route, start_index: int) -> bytes:
     name_bytes = _encode_name(route.name, ROUTE_NAME_LEN)
-    mid_lat = _encode_coord(route.mid_lat)
-    mid_lon = _encode_coord(route.mid_lon)
+    mid_lat_raw = _encode_coord(route.mid_lat)
+    mid_lon_raw = _encode_coord(route.mid_lon)
 
-    # Compute bounding box as relative offsets from midpoint
+    # Compute bounding box: max relative offsets in metres
     if route.points:
-        lats = [_encode_coord(p.latitude) for p in route.points]
-        lons = [_encode_coord(p.longitude) for p in route.points]
-        max_x = max(lons) - mid_lon  # easternmost offset
-        max_y = max(lats) - mid_lat  # northernmost offset
+        max_x = 0
+        max_y = 0
+        for p in route.points:
+            x_rel, y_rel = _abs_to_rel(p.latitude, p.longitude, route.mid_lat, route.mid_lon)
+            max_x = max(max_x, x_rel)
+            max_y = max(max_y, y_rel)
     else:
         max_x = 0
         max_y = 0
@@ -214,12 +218,13 @@ def _encode_route_info(route: Route, start_index: int) -> bytes:
         start_index,
         route.point_count,
         int(route.distance_m),
-        mid_lat,
-        mid_lon,
+        mid_lat_raw,
+        mid_lon_raw,
         max_x,
         max_y,
-        0, 0, 0,           # unknowns
-        0, 0, 0, 0, 0, 0, 0,  # reserved
+        5,                  # unknown1
+        6,                  # unknown2
+        b'\x00' * 6,        # reserved
     )
 
 
@@ -236,36 +241,38 @@ def _decode_route_info(data: bytes) -> tuple[str, int, int, int, float, float]:
 
 
 # ---------------------------------------------------------------------------
-# Route Point (16 bytes)
+# Route Point (12 bytes)
 # ---------------------------------------------------------------------------
 #
 # Offset  Size  Field
-# 0       4     latitude (int32 × 1e-7)
-# 4       4     longitude (int32 × 1e-7)
-# 8       4     altitude (int32, metres)
-# 12      4     relative_distance (uint32, 0–1000000)
+# 0       4     x_rel (int32, metres east of route midpoint)
+# 4       4     y_rel (int32, metres north of route midpoint)
+# 8       2     altitude (int16, metres)
+# 10      2     relative_distance (uint16, 0–65535 mapping to 0.0–1.0)
 # ---------------------------------------------------------------------------
 
-_ROUTE_POINT_FMT = '<iiIi'  # 16 bytes: lat(i32), lon(i32), alt(i32), dist(i32)
+_ROUTE_POINT_FMT = '<iihH'  # 12 bytes
 
 
-def _encode_route_point(pt: RoutePoint) -> bytes:
+def _encode_route_point(pt: RoutePoint, mid_lat: float, mid_lon: float) -> bytes:
+    x_rel, y_rel = _abs_to_rel(pt.latitude, pt.longitude, mid_lat, mid_lon)
     return struct.pack(
         _ROUTE_POINT_FMT,
-        _encode_coord(pt.latitude),
-        _encode_coord(pt.longitude),
+        x_rel,
+        y_rel,
         int(pt.altitude),
-        int(round(pt.rel_distance * DISTANCE_SCALE)),
+        int(round(pt.rel_distance * RELDIST_SCALE)),
     )
 
 
-def _decode_route_point(data: bytes) -> RoutePoint:
-    lat_raw, lon_raw, alt_raw, dist_raw = struct.unpack_from(_ROUTE_POINT_FMT, data, 0)
+def _decode_route_point(data: bytes, mid_lat: float, mid_lon: float) -> RoutePoint:
+    x_rel, y_rel, alt, rel_dist_raw = struct.unpack_from(_ROUTE_POINT_FMT, data, 0)
+    lat, lon = _rel_to_abs(x_rel, y_rel, mid_lat, mid_lon)
     return RoutePoint(
-        latitude=_decode_coord(lat_raw),
-        longitude=_decode_coord(lon_raw),
-        altitude=alt_raw,
-        rel_distance=dist_raw / DISTANCE_SCALE,
+        latitude=lat,
+        longitude=lon,
+        altitude=alt,
+        rel_distance=rel_dist_raw / RELDIST_SCALE,
     )
 
 
@@ -280,7 +287,6 @@ def encode_routes(routes: list[Route]) -> bytes:
     Returns bytes suitable for writing to the Routes flash area.
     """
     if not routes:
-        # Empty: just a header with zero counts
         return _encode_route_info_head(0, 0, 0)
 
     total_points = sum(r.point_count for r in routes)
@@ -292,18 +298,24 @@ def encode_routes(routes: list[Route]) -> bytes:
 
     for route in routes:
         info_data.extend(_encode_route_info(route, start_index))
+        mid_lat = route.mid_lat
+        mid_lon = route.mid_lon
         for pt in route.points:
-            point_data.extend(_encode_route_point(pt))
+            point_data.extend(_encode_route_point(pt, mid_lat, mid_lon))
         start_index += route.point_count
 
-    # Checksum over info + points
+    # Checksum over used route infos + point data
     combined = bytes(info_data) + bytes(point_data)
     checksum = crc16_ccitt_false(combined)
 
     # Build header
     header = _encode_route_info_head(len(routes), total_points, checksum)
 
-    return header + bytes(info_data) + bytes(point_data)
+    # Pad route info area to MAX_ROUTE_SLOTS
+    padding_slots = MAX_ROUTE_SLOTS - len(routes)
+    slot_padding = b'\x00' * (padding_slots * ROUTE_INFO_SIZE)
+
+    return header + bytes(info_data) + slot_padding + bytes(point_data)
 
 
 def decode_routes(data: bytes) -> list[Route]:
@@ -320,10 +332,12 @@ def decode_routes(data: bytes) -> list[Route]:
     if route_count == 0:
         return []
 
+    # Point data starts after MAX_ROUTE_SLOTS info entries
+    info_start = ROUTE_INFO_HEAD_SIZE
+    points_start = ROUTE_INFO_HEAD_SIZE + MAX_ROUTE_SLOTS * ROUTE_INFO_SIZE
+
     # Validate sizes
-    expected_min = (ROUTE_INFO_HEAD_SIZE
-                    + route_count * ROUTE_INFO_SIZE
-                    + total_points * ROUTE_POINT_SIZE)
+    expected_min = points_start + total_points * ROUTE_POINT_SIZE
     if len(data) < expected_min:
         raise ValueError(
             f"Data too short: {len(data)} bytes, need at least {expected_min} "
@@ -332,9 +346,6 @@ def decode_routes(data: bytes) -> list[Route]:
 
     # Parse route infos
     routes = []
-    info_start = ROUTE_INFO_HEAD_SIZE
-    points_start = info_start + route_count * ROUTE_INFO_SIZE
-
     for i in range(route_count):
         offset = info_start + i * ROUTE_INFO_SIZE
         name, start_idx, pt_count, dist_m, mid_lat, mid_lon = _decode_route_info(
@@ -345,7 +356,10 @@ def decode_routes(data: bytes) -> list[Route]:
         pts = []
         for j in range(pt_count):
             pt_offset = points_start + (start_idx + j) * ROUTE_POINT_SIZE
-            pt = _decode_route_point(data[pt_offset:pt_offset + ROUTE_POINT_SIZE])
+            pt = _decode_route_point(
+                data[pt_offset:pt_offset + ROUTE_POINT_SIZE],
+                mid_lat, mid_lon,
+            )
             # Infer type from position
             if j == 0:
                 pt.point_type = POINT_TYPE_START
