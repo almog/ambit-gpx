@@ -31,6 +31,7 @@ MP_NEXT = 0x5E
 CMD_DEVICE_INFO = 0x0000
 CMD_DATA_WRITE = 0x0B16
 CMD_LOG_READ = 0x0B17
+CMD_DATA_TAIL = 0x0B18
 CMD_WRITE_START = 0x0B1B
 CMD_COMPACT_SERIAL = 0x0B1E
 CMD_MEMORY_MAP = 0x0B21
@@ -235,7 +236,7 @@ class AmbitUSB:
         return result[:length]
 
     def write_flash(self, addr: int, data: bytes) -> None:
-        """Write data to flash memory via 0x0B1B (start) + 0x0B16 (chunks)."""
+        """Write data to flash memory via 0x0B1B (start) + 0x0B16 (chunks) + 0x0B18 (commit)."""
         # Send write_start
         _, sr, _ = self.send_command(CMD_WRITE_START)
         if sr is not None and sr != 10:
@@ -251,6 +252,10 @@ class AmbitUSB:
             if sr is not None and sr != 10:
                 raise RuntimeError(f"Flash write failed at 0x{addr + offset:08x}: sr={sr}")
             offset += len(chunk)
+
+        # Commit: data_tail_len tells the device the write is complete
+        tail = struct.pack("<II", addr, len(data))
+        self.send_command(CMD_DATA_TAIL, tail)
 
     def get_memory_map(self) -> dict[str, MemArea]:
         """Read flash memory map via 0x0B21. Returns {name: MemArea}."""
