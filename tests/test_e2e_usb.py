@@ -152,6 +152,14 @@ class TestWaypoints:
         for wp in waypoints:
             assert wp["Name"], f"Waypoint at {wp['Latitude']},{wp['Longitude']} has empty name"
 
+    def test_route_markers_filtered(self, backend):
+        """Route start/end markers (type 5/6) must not appear as user waypoints."""
+        waypoints = backend.get_waypoints()
+        for wp in waypoints:
+            assert wp.get("Type") not in (5, 6), (
+                f"Route marker leaked into waypoints: {wp}"
+            )
+
 
 class TestDeviceInfo:
     def test_get_device_info(self, backend):

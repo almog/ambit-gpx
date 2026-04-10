@@ -447,15 +447,24 @@ WAYPOINT_HEAD_MAGIC = 0x0334
 WAYPOINT_RECORD_SIZE = 52
 WAYPOINT_HEAD_SIZE = 32
 
+# Waypoint type values (offset 48 in each record)
+WAYPOINT_TYPE_ROUTE_START = 5
+WAYPOINT_TYPE_ROUTE_END = 6
+# User-saved POIs use other type values (not 5 or 6)
+
 _WAYPOINT_RECORD_FMT = '<ii16s16sHBBBBBBHH'  # 52 bytes
 
 
-def decode_waypoints(data: bytes) -> list[dict]:
+def decode_waypoints(data: bytes, include_route_markers: bool = False) -> list[dict]:
     """
     Decode binary flash data from the Waypoints area into a list of dicts.
 
     Each dict has: Latitude, Longitude, Name, RouteName, Type, Flag.
-    Only user waypoints (from the header count) are returned.
+
+    The Waypoints flash area holds BOTH user-saved POIs and the start/end
+    marker pairs the watch auto-generates for each stored route (types 5/6).
+    By default, route markers are filtered out so only user POIs are returned.
+    Pass ``include_route_markers=True`` to get every record.
     """
     if len(data) < WAYPOINT_HEAD_SIZE:
         raise ValueError(f"Data too short for waypoint header: {len(data)} bytes")
@@ -480,12 +489,19 @@ def decode_waypoints(data: bytes) -> list[dict]:
         lat_raw, lon_raw = vals[0], vals[1]
         name = _decode_name(vals[2])
         route_name = _decode_name(vals[3])
+        flag = vals[10]
+        wp_type = vals[11]
+
+        if not include_route_markers and wp_type in (WAYPOINT_TYPE_ROUTE_START, WAYPOINT_TYPE_ROUTE_END):
+            continue
 
         waypoints.append({
             "Latitude": lat_raw / COORD_SCALE,
             "Longitude": lon_raw / COORD_SCALE,
             "Name": name,
             "RouteName": route_name,
+            "Type": wp_type,
+            "Flag": flag,
         })
 
     return waypoints
