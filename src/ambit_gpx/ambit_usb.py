@@ -29,6 +29,10 @@ MP_NEXT = 0x5E
 
 # Commands
 CMD_DEVICE_INFO = 0x0000
+CMD_WAYPOINT_COUNT = 0x0B02
+CMD_WAYPOINT_READ = 0x0B03
+CMD_NAV_MEMORY_DELETE = 0x0B04
+CMD_WAYPOINT_WRITE = 0x0B05
 CMD_DATA_WRITE = 0x0B16
 CMD_LOG_READ = 0x0B17
 CMD_DATA_TAIL = 0x0B18
@@ -292,6 +296,41 @@ class AmbitUSB:
         # Commit: data_tail_len tells the device the write is complete
         tail = struct.pack("<II", addr, len(data))
         self.send_command(CMD_DATA_TAIL, tail)
+
+    def waypoint_count(self) -> int:
+        """Get the number of user waypoints (POIs) stored on the watch."""
+        self._drain_stale_packets()
+        _, sr, data = self.send_command(CMD_WAYPOINT_COUNT, b"")
+        if sr != 10 or len(data) < 2:
+            raise RuntimeError(f"waypoint_count failed: sr={sr}, data={len(data)}B")
+        return struct.unpack_from("<H", data, 0)[0]
+
+    def waypoint_read_raw(self, index: int, record_size: int) -> bytes:
+        """Read a single waypoint record by index. Returns the raw packed bytes."""
+        # Request payload is a zeroed waypoint record with the target index in the first u16
+        req = bytearray(record_size)
+        struct.pack_into("<H", req, 0, index)
+        self._drain_stale_packets()
+        _, sr, data = self.send_command(CMD_WAYPOINT_READ, bytes(req))
+        if sr != 10:
+            raise RuntimeError(f"waypoint_read({index}) failed: sr={sr}")
+        if len(data) < record_size:
+            raise RuntimeError(
+                f"waypoint_read({index}) short reply: got {len(data)}B, need {record_size}B"
+            )
+        return data[:record_size]
+
+    def waypoint_write_raw(self, record: bytes) -> None:
+        """Write a single waypoint record (raw packed bytes)."""
+        _, sr, _ = self.send_command(CMD_WAYPOINT_WRITE, record)
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"waypoint_write failed: sr={sr}")
+
+    def nav_memory_delete(self) -> None:
+        """Delete all navigation data (waypoints + routes) from the watch."""
+        _, sr, _ = self.send_command(CMD_NAV_MEMORY_DELETE, b"")
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"nav_memory_delete failed: sr={sr}")
 
     def get_memory_map(self) -> dict[str, MemArea]:
         """Read flash memory map via 0x0B21. Returns {name: MemArea}."""

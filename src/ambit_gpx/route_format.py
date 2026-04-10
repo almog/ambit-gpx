@@ -455,6 +455,89 @@ WAYPOINT_TYPE_ROUTE_END = 6
 _WAYPOINT_RECORD_FMT = '<ii16s16sHBBBBBBHH'  # 52 bytes
 
 
+# ---------------------------------------------------------------------------
+# Packed waypoint record used with NSP commands 0x0B02/0x0B03/0x0B05.
+#
+# This is the *real* user-POI record format on Ambit watches. It is distinct
+# from the 52-byte flash records above (those only hold auto-generated route
+# start/end markers). Source: openambit's ambit_pack_waypoint_t in
+# src/libambit/device_driver_ambit_navigation.h
+#
+#   Offset  Size  Field
+#   0       2     index            (u16, little-endian)
+#   2       2     unknown          (u16)
+#   4       16    name             (null-terminated, max 15 chars)
+#   20      16    route_name       (null-terminated, max 15 chars)
+#   36      1     ctime_second
+#   37      1     ctime_minute
+#   38      1     ctime_hour
+#   39      1     ctime_day
+#   40      1     ctime_month
+#   41      2     ctime_year       (u16)
+#   43      4     latitude         (i32 × 1e-7)
+#   47      4     longitude        (i32 × 1e-7)
+#   51      1     type             (u8, movescount waypoint type enum)
+#   52      1     unknown2
+#   53      1     name_count
+#   54      1     status
+# ---------------------------------------------------------------------------
+
+PACK_WAYPOINT_SIZE = 55
+_PACK_WAYPOINT_FMT = '<HH16s16sBBBBBHiiBBBB'  # 55 bytes
+
+
+def decode_pack_waypoint(data: bytes) -> dict:
+    """Decode a packed waypoint record (55 bytes) into a dict."""
+    if len(data) < PACK_WAYPOINT_SIZE:
+        raise ValueError(f"pack_waypoint too short: {len(data)} bytes")
+    vals = struct.unpack_from(_PACK_WAYPOINT_FMT, data, 0)
+    (index, _unknown, name_raw, rname_raw,
+     sec, minute, hour, day, month, year,
+     lat_raw, lon_raw, wp_type, _unknown2, name_count, status) = vals
+    return {
+        "Index": index,
+        "Name": _decode_name(name_raw),
+        "RouteName": _decode_name(rname_raw),
+        "Latitude": lat_raw / COORD_SCALE,
+        "Longitude": lon_raw / COORD_SCALE,
+        "Type": wp_type,
+        "Status": status,
+        "NameCount": name_count,
+        "CreationTime": {
+            "Year": year, "Month": month, "Day": day,
+            "Hour": hour, "Minute": minute, "Second": sec,
+        },
+    }
+
+
+def encode_pack_waypoint(
+    name: str,
+    latitude: float,
+    longitude: float,
+    route_name: str = "",
+    wp_type: int = 0,
+    year: int = 2024, month: int = 1, day: int = 1,
+    hour: int = 0, minute: int = 0, second: int = 0,
+    index: int = 0,
+) -> bytes:
+    """Build a 55-byte packed waypoint record for 0x0B05 (waypoint_write)."""
+    return struct.pack(
+        _PACK_WAYPOINT_FMT,
+        index,                              # index (u16)
+        0,                                  # unknown
+        _encode_name(name, 16),             # name[16]
+        _encode_name(route_name, 16),       # route_name[16]
+        second, minute, hour, day, month,   # ctime_second..month
+        year,                               # ctime_year (u16)
+        _encode_coord(latitude),            # latitude (i32)
+        _encode_coord(longitude),           # longitude (i32)
+        wp_type & 0xFF,                     # type
+        0,                                  # unknown2
+        0,                                  # name_count
+        0,                                  # status
+    )
+
+
 def decode_waypoints(data: bytes, include_route_markers: bool = False) -> list[dict]:
     """
     Decode binary flash data from the Waypoints area into a list of dicts.
