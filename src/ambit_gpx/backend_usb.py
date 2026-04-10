@@ -73,14 +73,33 @@ class USBBackend:
         )
 
     def _read_routes_flash(self) -> list[Route]:
-        """Read and decode all routes from flash."""
+        """Read and decode all routes from flash.
+
+        Reads info area first (fixed 2632 bytes), then only the needed
+        point data — avoids reading the full 130KB flash area.
+        """
         if self._routes_addr is None:
             raise RuntimeError("Routes memory area not found in device memory map")
-        raw = self._usb.read_flash(self._routes_addr, self._routes_size)
-        return decode_routes(raw)
+        from ambit_gpx.route_format import (
+            ROUTE_INFO_HEAD_SIZE, MAX_ROUTE_SLOTS, ROUTE_INFO_SIZE,
+            ROUTE_POINT_SIZE, _decode_route_info_head,
+        )
+        info_area_size = ROUTE_INFO_HEAD_SIZE + MAX_ROUTE_SLOTS * ROUTE_INFO_SIZE
+        info_data = self._usb.read_flash(self._routes_addr, info_area_size)
+        route_count, total_points, _ = _decode_route_info_head(info_data)
+        if route_count == 0:
+            return []
+        point_bytes = total_points * ROUTE_POINT_SIZE
+        point_data = self._usb.read_flash(
+            self._routes_addr + info_area_size, point_bytes
+        )
+        return decode_routes(info_data + point_data)
 
     def _write_routes_flash(self, routes: list[Route]) -> None:
-        """Encode and write all routes to flash."""
+        """Encode and write all routes to flash.
+
+        Writes only the encoded data, not the full flash area.
+        """
         if self._routes_addr is None:
             raise RuntimeError("Routes memory area not found in device memory map")
         data = encode_routes(routes)
@@ -88,8 +107,6 @@ class USBBackend:
             raise RuntimeError(
                 f"Route data ({len(data)} bytes) exceeds flash area ({self._routes_size} bytes)"
             )
-        # Pad to full area size
-        data = data + b'\xff' * (self._routes_size - len(data))
         self._usb.write_flash(self._routes_addr, data)
 
     def list_routes(self) -> list[RouteHeader]:
@@ -144,5 +161,14 @@ class USBBackend:
     def get_waypoints(self) -> list[dict]:
         if self._waypoints_addr is None:
             raise RuntimeError("Waypoints memory area not found in device memory map")
-        raw = self._usb.read_flash(self._waypoints_addr, self._waypoints_size)
+        from ambit_gpx.route_format import WAYPOINT_HEAD_SIZE, WAYPOINT_RECORD_SIZE
+        import struct
+        # Read header to determine count, then read only needed bytes
+        header = self._usb.read_flash(self._waypoints_addr, WAYPOINT_HEAD_SIZE)
+        count = struct.unpack_from('<H', header, 2)[0]
+        if count == 0:
+            return []
+        needed = WAYPOINT_HEAD_SIZE + count * WAYPOINT_RECORD_SIZE
+        needed = min(needed, self._waypoints_size)
+        raw = self._usb.read_flash(self._waypoints_addr, needed)
         return decode_waypoints(raw)

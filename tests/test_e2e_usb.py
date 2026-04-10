@@ -1,0 +1,161 @@
+"""
+End-to-end tests against a real Suunto Ambit3 Peak over USB.
+
+Requires the watch to be connected via USB cable.
+Skipped by default — run with: pytest -m e2e
+
+These tests are non-destructive: any route imported during testing
+is deleted in teardown.
+"""
+
+import gpxpy
+import pytest
+
+from ambit_gpx.backend_usb import USBBackend
+
+pytestmark = pytest.mark.e2e
+
+TEST_GPX = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
+  <trk>
+    <name>E2E Test</name>
+    <trkseg>
+      <trkpt lat="32.0853" lon="34.7818"><ele>20</ele></trkpt>
+      <trkpt lat="32.0870" lon="34.7850"><ele>22</ele></trkpt>
+      <trkpt lat="32.0890" lon="34.7880"><ele>25</ele></trkpt>
+      <trkpt lat="32.0910" lon="34.7900"><ele>28</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
+"""
+
+
+@pytest.fixture
+def backend():
+    """Connect to a real watch. Fresh connection per test for clean USB state."""
+    b = USBBackend(kill_sds=True, restart_sds=False)
+    try:
+        b.connect()
+    except Exception as e:
+        pytest.skip(f"Watch not connected: {e}")
+    yield b
+    b.close()
+
+
+class TestListRoutes:
+    def test_returns_list(self, backend):
+        headers = backend.list_routes()
+        assert isinstance(headers, list)
+
+    def test_routes_have_required_fields(self, backend):
+        headers = backend.list_routes()
+        if not headers:
+            pytest.skip("No routes on watch")
+        h = headers[0]
+        assert "Id" in h
+        assert "Name" in h
+        assert "RoutePointCount" in h
+
+    def test_route_ids_are_sequential(self, backend):
+        headers = backend.list_routes()
+        ids = [h["Id"] for h in headers]
+        assert ids == list(range(1, len(headers) + 1))
+
+
+class TestExportRoute:
+    def test_get_route_returns_points(self, backend):
+        headers = backend.list_routes()
+        if not headers:
+            pytest.skip("No routes on watch")
+        points = backend.get_route(headers[0]["Id"])
+        assert isinstance(points, list)
+        assert len(points) == headers[0]["RoutePointCount"]
+
+    def test_points_have_coordinates(self, backend):
+        headers = backend.list_routes()
+        if not headers:
+            pytest.skip("No routes on watch")
+        points = backend.get_route(headers[0]["Id"])
+        for p in points:
+            assert -90 <= p["Latitude"] <= 90
+            assert -180 <= p["Longitude"] <= 180
+
+    def test_invalid_route_id_raises(self, backend):
+        with pytest.raises(RuntimeError, match="not found"):
+            backend.get_route(999)
+
+
+class TestImportDeleteRoundtrip:
+    """Import a test route, verify it, then delete it."""
+
+    def test_full_roundtrip(self, backend, tmp_path):
+        initial_count = len(backend.list_routes())
+
+        # Write test GPX
+        gpx_file = tmp_path / "e2e_test.gpx"
+        gpx_file.write_text(TEST_GPX)
+
+        from ambit_gpx.gpx_convert import gpx_to_route_points
+        name, points, _ = gpx_to_route_points(str(gpx_file), "E2E Test")
+
+        # Import
+        new_id = backend.put_route(name, points)
+        assert new_id == initial_count + 1
+
+        try:
+            # Verify it shows in list
+            headers = backend.list_routes()
+            assert len(headers) == initial_count + 1
+            new_header = headers[-1]
+            assert new_header["Name"] == "E2E Test"
+            assert new_header["RoutePointCount"] == 4
+
+            # Export back and verify coordinates
+            exported = backend.get_route(new_id)
+            assert len(exported) == 4
+            assert abs(exported[0]["Latitude"] - 32.0853) < 0.001
+            assert abs(exported[0]["Longitude"] - 34.7818) < 0.001
+            assert abs(exported[3]["Latitude"] - 32.0910) < 0.001
+            assert abs(exported[3]["Longitude"] - 34.7900) < 0.001
+        finally:
+            # Always clean up
+            backend.delete_route(new_id)
+
+        # Verify deletion
+        headers = backend.list_routes()
+        assert len(headers) == initial_count
+
+
+class TestWaypoints:
+    def test_returns_list(self, backend):
+        waypoints = backend.get_waypoints()
+        assert isinstance(waypoints, list)
+
+    def test_waypoints_have_required_fields(self, backend):
+        waypoints = backend.get_waypoints()
+        if not waypoints:
+            pytest.skip("No waypoints on watch")
+        wp = waypoints[0]
+        assert "Latitude" in wp
+        assert "Longitude" in wp
+        assert "Name" in wp
+
+    def test_waypoint_coordinates_valid(self, backend):
+        waypoints = backend.get_waypoints()
+        for wp in waypoints:
+            assert -90 <= wp["Latitude"] <= 90
+            assert -180 <= wp["Longitude"] <= 180
+
+    def test_waypoint_names_not_empty(self, backend):
+        waypoints = backend.get_waypoints()
+        for wp in waypoints:
+            assert wp["Name"], f"Waypoint at {wp['Latitude']},{wp['Longitude']} has empty name"
+
+
+class TestDeviceInfo:
+    def test_get_device_info(self, backend):
+        info = backend.get_device_info()
+        assert info["serial"]
+        assert info["model"]
+        assert info["firmware"]

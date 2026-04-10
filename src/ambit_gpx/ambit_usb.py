@@ -179,12 +179,13 @@ class AmbitUSB:
             self._dev.write(b'\x00' + pkt)
         self._seq += 1
 
-        all_data = b""
         parts_expected = 1
         parts_read = 0
         cmd_echo = None
         sr = None
         payload_len = 0
+        first_chunk = b""
+        continuation_chunks: dict[int, bytes] = {}
 
         while parts_read < parts_expected:
             raw = self._dev.read(PKT_SIZE, timeout_ms=timeout_ms)
@@ -200,43 +201,78 @@ class AmbitUSB:
                 cmd_echo = struct.unpack_from(">H", rpkt, 8)[0]
                 sr = struct.unpack_from("<H", rpkt, 10)[0]
                 payload_len = struct.unpack_from("<I", rpkt, 16)[0]
-                chunk = min(42, payload_len)
-                all_data = bytes(rpkt[20:20 + chunk])
+                chunk_len = rpkt[3] - 12  # byte 3 = data section len including 12-byte header
+                chunk = min(chunk_len, payload_len)
+                first_chunk = bytes(rpkt[20:20 + chunk])
                 parts_read = 1
             elif pkt_type == MP_NEXT:
-                remaining = payload_len - len(all_data)
-                chunk = min(54, remaining)
-                all_data += bytes(rpkt[8:8 + chunk])
+                part_idx = struct.unpack_from("<H", rpkt, 4)[0]
+                chunk_len = rpkt[3]  # byte 3 = data section len
+                continuation_chunks[part_idx] = bytes(rpkt[8:8 + chunk_len])
                 parts_read += 1
 
-        return cmd_echo, sr, all_data
+        # Reassemble in correct order
+        all_data = first_chunk
+        for idx in sorted(continuation_chunks.keys()):
+            all_data += continuation_chunks[idx]
+        # Trim to declared payload length
+        return cmd_echo, sr, all_data[:payload_len]
 
     def read_flash(self, addr: int, length: int) -> bytes:
         """Read data from flash memory via 0x0B17. Returns raw bytes (no 8-byte echo header)."""
-        # Read in chunks to avoid oversized responses
+        if length == 0:
+            return b""
         chunk_size = 512
+        max_retries = 3
         result = b""
         remaining = length
         cur_addr = addr
+        # Drain any stale packets left from previous operations
+        self._drain_stale_packets()
 
         while remaining > 0:
             read_len = min(chunk_size, remaining)
             payload = struct.pack("<II", cur_addr, read_len)
-            cmd_echo, sr, data = self.send_command(CMD_LOG_READ, payload)
-            if sr != 10:
-                raise RuntimeError(f"Flash read failed at 0x{cur_addr:08x}: sr={sr}")
-            # Response has 8-byte echo header (addr + len), then data
-            if len(data) > 8:
-                result += data[8:]
-            else:
-                result += data
+
+            chunk_data = None
+            for attempt in range(max_retries):
+                if attempt > 0:
+                    self._drain_stale_packets()
+                    time.sleep(0.05)
+
+                cmd_echo, sr, data = self.send_command(CMD_LOG_READ, payload)
+                if sr != 10:
+                    raise RuntimeError(f"Flash read failed at 0x{cur_addr:08x}: sr={sr}")
+                # Response: 8-byte echo header (addr_echo u32 + len_echo u32) + actual data
+                if len(data) < 8:
+                    continue  # Truncated response, retry
+                # Validate echo header matches our request
+                echo_addr, echo_len = struct.unpack_from("<II", data, 0)
+                if echo_addr != cur_addr or echo_len != read_len:
+                    # Stale response from a previous command — drain and retry
+                    self._drain_stale_packets()
+                    continue
+                actual = data[8:]
+                if len(actual) == read_len:
+                    chunk_data = actual
+                    break
+                # Short read — retry
+
+            if chunk_data is None:
+                raise RuntimeError(
+                    f"Flash read at 0x{cur_addr:08x}: expected {read_len} bytes, "
+                    f"got {len(data) - 8 if len(data) >= 8 else 0} after {max_retries} attempts"
+                )
+
+            result += chunk_data
             cur_addr += read_len
             remaining -= read_len
 
-        return result[:length]
+        return result
 
     def write_flash(self, addr: int, data: bytes) -> None:
         """Write data to flash memory via 0x0B1B (start) + 0x0B16 (chunks) + 0x0B18 (commit)."""
+        self._drain_stale_packets()
         # Send write_start
         _, sr, _ = self.send_command(CMD_WRITE_START)
         if sr is not None and sr != 10:
@@ -282,6 +318,18 @@ class AmbitUSB:
                 areas[name] = MemArea(name=name, addr=addr, size=size, checksum=checksum)
 
         return areas
+
+    def _drain_stale_packets(self) -> int:
+        """Drain any stale packets from the HID read buffer. Returns count drained."""
+        self._dev.set_nonblocking(1)
+        count = 0
+        while True:
+            pkt = self._dev.read(PKT_SIZE)
+            if not pkt:
+                break
+            count += 1
+        self._dev.set_nonblocking(0)
+        return count
 
     def _parse_device_info(self, data: bytes) -> DeviceInfo:
         model = data[:16].split(b'\x00')[0].decode('ascii', errors='replace') if data else ""

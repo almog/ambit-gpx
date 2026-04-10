@@ -19,6 +19,12 @@ ambit-gpx = "ambit_gpx.cli:cli"
 [dependency-groups]
 dev = ["pytest>=8.0"]
 
+[tool.pytest.ini_options]
+markers = [
+    "e2e: end-to-end tests requiring a connected Ambit watch (deselected by default)",
+]
+addopts = "-m 'not e2e'"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

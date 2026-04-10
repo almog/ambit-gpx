@@ -2,31 +2,32 @@
 
 A CLI tool to manage GPS routes on Suunto Ambit watches, replacing the discontinued Movescount/Moveslink service.
 
-It communicates with your watch through **Suuntolink's** built-in `SDSApplicationServer` process (which owns the USB HID connection), so Suuntolink must be installed, but you don't need to use the Suuntolink UI.
+Communicates **directly with the watch over USB HID** — no Suuntolink, no cloud, no macOS dependency.
 
-**Supported watches:** any Ambit model that Suuntolink supports — original Ambit, Ambit2 (including R and S variants), and Ambit3 (Peak, Sport, Run, Vertical). Developed and tested on the **Ambit3 Peak**; other models should work but are untested.
-
+**Supported watches:** Ambit3 (Peak, Sport, Run, Vertical). Developed and tested on the **Ambit3 Peak**; other Ambit3 variants should work but are untested.
 
 ---
 
 ## Requirements
 
-- macOS (Suuntolink's `SDSApplicationServer` is macOS-only)
-- [Suuntolink](https://www.suunto.com/en-gb/Support/software-support/suuntolink/) installed
 - Python 3.10+
+- [`hidapi`](https://github.com/libusb/hidapi) (installed automatically as a dependency)
+- macOS, Linux, or any platform with hidapi support
+
+No Suuntolink required.
 
 ## Installation
 
 **With [pipx](https://pipx.pypa.io/) (recommended — installs `ambit-gpx` as a standalone tool):**
 
 ```bash
-pipx install git+https://github.com/almog/suunto-ambit-import-gpx
+pipx install "git+https://github.com/almog/suunto-ambit-import-gpx[usb]"
 ```
 
 **With [uv](https://docs.astral.sh/uv/getting-started/installation/):**
 
 ```bash
-uv tool install git+https://github.com/almog/suunto-ambit-import-gpx
+uv tool install "git+https://github.com/almog/suunto-ambit-import-gpx[usb]"
 ```
 
 **From source:**
@@ -34,7 +35,7 @@ uv tool install git+https://github.com/almog/suunto-ambit-import-gpx
 ```bash
 git clone https://github.com/almog/suunto-ambit-import-gpx
 cd suunto-ambit-import-gpx
-uv sync
+uv sync --extra usb
 ```
 
 After installing with pipx or uv tool, `ambit-gpx` is available system-wide. Replace `uv run ambit-gpx` with `ambit-gpx` in all commands below.
@@ -43,7 +44,9 @@ After installing with pipx or uv tool, `ambit-gpx` is available system-wide. Rep
 
 ## Usage
 
-Plug the watch in via USB — Suuntolink's background service starts automatically.
+Plug the watch in via USB.
+
+> **macOS note:** if Suuntolink is installed, its `SDSApplicationServer` background process holds the USB device and must be stopped first. The tool handles this automatically when using the default USB backend.
 
 ```
 $ uv run ambit-gpx list
@@ -74,10 +77,10 @@ Export a route back to GPX, or dump everything to a folder:
 
 ```
 $ uv run ambit-gpx export 4 gr20.gpx
-Saved 'route_4' → gr20.gpx (612 points)
+Saved 'GR20 South' → gr20.gpx (612 points)
 
 $ uv run ambit-gpx export --all --dir ~/routes/backup
-Saved 'route_1' → ~/routes/backup/route_1.gpx (334 points)
+Saved 'Mont Blanc Circuit' → ~/routes/backup/Mont Blanc Circuit.gpx (334 points)
 ...
 ```
 
@@ -122,7 +125,7 @@ Exported 12 waypoints → waypoints.gpx
 uv run ambit-gpx list
 ```
 
-Shows all routes on the watch. Names are shown for routes imported via this tool (stored in `~/.ambit-gpx/routes.json`); routes loaded by Suuntolink directly show a blank name.
+Shows all routes stored on the watch, including their names and point counts.
 
 ### `import`
 
@@ -131,14 +134,13 @@ uv run ambit-gpx import <file.gpx>
 uv run ambit-gpx import <file.gpx> --name "Custom Name"   # override name (max 50 chars)
 ```
 
-- Route ID is assigned automatically (lowest unused positive integer).
 - Watch limit: 50 routes, 1000 points per route.
 - Files with more than 1000 points are simplified automatically.
 
 ### `export`
 
 ```bash
-uv run ambit-gpx export <id>                        # saves to route_<id>.gpx
+uv run ambit-gpx export <id>                        # saves to <Name>.gpx
 uv run ambit-gpx export <id> my_trail.gpx           # custom filename
 uv run ambit-gpx export --all --dir ./exports       # all routes to a directory
 ```
@@ -150,8 +152,6 @@ uv run ambit-gpx delete <id>     # remove one route
 uv run ambit-gpx delete --all    # remove all routes
 ```
 
-Deletion works by re-uploading all remaining routes (the SDS API has no single-route delete). For routes not in the local cache, the name is set to `Route <id>`.
-
 ### `simplify`
 
 ```bash
@@ -159,7 +159,7 @@ uv run ambit-gpx simplify <file.gpx>                # preview point reduction
 uv run ambit-gpx simplify <file.gpx> -o out.gpx     # write simplified file
 ```
 
-Preview how many points would be removed to fit the 1000-point watch limit, without connecting to the watch. With `--output`, writes the simplified GPX to a file.
+Preview how many points would be removed to fit the 1000-point watch limit, without connecting to the watch.
 
 ### `waypoints`
 
@@ -172,38 +172,25 @@ Exports all waypoints (POIs) stored on the watch to a GPX file.
 
 ---
 
+## Backends
+
+The default backend is `usb` (direct HID). A legacy `sds` backend is also available for users who prefer routing through Suuntolink's `SDSApplicationServer`.
+
+```bash
+uv run ambit-gpx --backend sds list    # use Suuntolink backend
+uv run ambit-gpx --backend usb list    # use direct USB backend (default)
+```
+
+The backend can also be set via the `AMBIT_BACKEND` environment variable.
+
+---
+
 ## How it works
 
-Suuntolink installs a macOS LaunchAgent that starts `SDSApplicationServer` when the watch is plugged in. `SDSApplicationServer` owns the USB HID connection and exposes a local WebSocket API on `ws://localhost:9701–9746`. This tool sends JSON messages over that WebSocket directly, without going through Suuntolink's UI or Suunto's cloud.
+The tool speaks the Suunto NSP (Native Serial Protocol) directly over USB HID, using the same binary protocol the watch firmware expects. Routes and waypoints are read and written by directly accessing the watch's flash memory areas — no intermediary process needed.
 
 ---
 
 ## Credits
 
-This tool stands on the shoulders of the [openambit](https://github.com/openambitproject/openambit) project, which reverse-engineered the Suunto Ambit USB HID and NSP protocol. The SDS WebSocket API used here was discovered by inspecting Suuntolink's bundled JavaScript source.
-
----
-
-## Suuntolink dependency
-
-This tool relies on Suuntolink's `SDSApplicationServer` binary to communicate with the watch over USB. Since the Ambit line is discontinued, Suunto could remove the Suuntolink download at any time.
-
-**To protect against this**, back up the essential runtime files into the project:
-
-```bash
-mkdir -p vendor/suuntolink
-cp /Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer vendor/suuntolink/
-cp /Applications/Suuntolink.app/Contents/Resources/app/Devices.xml vendor/suuntolink/
-cp /Applications/Suuntolink.app/Contents/Resources/app/ServiceAdapter.xml vendor/suuntolink/
-```
-
-The tool checks for the system install first, and falls back to `vendor/suuntolink/` automatically.
-
----
-
-## Limitations
-
-| | |
-|---|---|
-| Windows / Linux | Not supported (`SDSApplicationServer` is macOS-only) |
-| Route names on `list`/`export` | Only shown for routes imported via this tool (the watch doesn't return names on GET) |
+This tool stands on the shoulders of the [openambit](https://github.com/openambitproject/openambit) project, which reverse-engineered the Suunto Ambit USB HID and NSP protocol.
