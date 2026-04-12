@@ -158,3 +158,20 @@ class SDSBackend:
             or body.get("Content", {}).get("Waypoints")
             or []
         )
+
+    def put_waypoints(self, waypoints: list[dict]) -> None:
+        import time
+        pois = [
+            {
+                "creation": int(time.time()),
+                "type": 0,
+                "latitude": wp["Latitude"],
+                "longitude": wp["Longitude"],
+                "altitude": wp.get("Altitude", 0.0),
+                "name": wp["Name"],
+            }
+            for wp in waypoints
+        ]
+        resp = self._client.post_waypoints(self._serial, pois)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Failed to write waypoints (status {resp.get('Status')})")

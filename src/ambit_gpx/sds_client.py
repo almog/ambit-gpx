@@ -179,6 +179,15 @@ class SDSClient:
             "Body": "",
         })
 
+    def post_waypoints(self, serial: str, pois: list) -> dict:
+        """Replace all POIs on the watch with the given list."""
+        return self._send({
+            "Type": "Request",
+            "Method": "POST",
+            "Uri": f"suunto://SDS/LegacyPOI/{serial}",
+            "Body": pois,
+        })
+
     def close(self):
         self._ws.close()
 
