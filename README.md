@@ -170,6 +170,41 @@ uv run ambit-gpx waypoints my_pois.gpx        # custom filename
 
 Exports all waypoints (POIs) stored on the watch to a GPX file.
 
+### `import-waypoints`
+
+```bash
+uv run ambit-gpx import-waypoints <file.gpx>
+```
+
+Replaces all waypoints on the watch with those from a GPX file. Only `<wpt>` (waypoint) elements are imported; tracks and routes are ignored.
+
+**Example: Add a single POI to the watch**
+
+```bash
+cat > myspot.gpx << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
+  <wpt lat="59.3293" lon="18.0686">
+    <name>Stockholm</name>
+  </wpt>
+</gpx>
+EOF
+
+uv run ambit-gpx import-waypoints myspot.gpx
+```
+
+The watch will now show "Stockholm" in Navigation → POIs.
+
+**To preserve existing waypoints while adding new ones:**
+
+```bash
+# Export current waypoints
+uv run ambit-gpx waypoints backup.gpx
+
+# Edit backup.gpx to add your new <wpt> elements, then write back:
+uv run ambit-gpx import-waypoints backup.gpx
+```
+
 ---
 
 ## Backends
