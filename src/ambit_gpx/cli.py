@@ -19,7 +19,7 @@ import sys
 
 import click
 
-from ambit_gpx.gpx_convert import MAX_POINTS, build_sds_payload, gpx_to_route_points, route_points_to_gpx
+from ambit_gpx.gpx_convert import MAX_POINTS, gpx_to_route_points, route_points_to_gpx
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +331,57 @@ def cmd_waypoints(ctx, output):
         f.write(gpx.to_xml())
 
     click.echo(f"Exported {len(gpx.waypoints)} waypoints -> {output}")
+
+
+# ---------------------------------------------------------------------------
+# import-waypoints
+# ---------------------------------------------------------------------------
+
+@cli.command("import-waypoints")
+@click.argument("gpx_file", type=click.Path(exists=True))
+@click.pass_context
+def cmd_import_waypoints(ctx, gpx_file):
+    """
+    Import waypoints from a GPX file to the watch.
+
+    Replaces ALL existing waypoints on the watch with those from the GPX file.
+    Only <wpt> elements are imported; tracks and routes are ignored.
+    """
+    import gpxpy
+
+    try:
+        with open(gpx_file, "r", encoding="utf-8") as f:
+            gpx = gpxpy.parse(f)
+    except Exception as e:
+        click.echo(f"Error reading GPX: {e}", err=True)
+        sys.exit(1)
+
+    waypoints = []
+    for wpt in gpx.waypoints:
+        if wpt.latitude is None or wpt.longitude is None:
+            continue
+        waypoints.append({
+            "Name": (wpt.name or "").strip() or "WPT",
+            "Latitude": wpt.latitude,
+            "Longitude": wpt.longitude,
+        })
+
+    if not waypoints:
+        click.echo("No <wpt> elements found in GPX file.", err=True)
+        sys.exit(1)
+
+    click.echo(f"Importing {len(waypoints)} waypoint(s)...")
+    click.echo("WARNING: This will replace ALL existing waypoints on the watch.")
+
+    backend = _get_backend(ctx)
+    try:
+        backend.put_waypoints(waypoints)
+        click.echo(f"Done. {len(waypoints)} waypoint(s) written.")
+    except (RuntimeError, AttributeError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    finally:
+        backend.close()
 
 
 if __name__ == "__main__":

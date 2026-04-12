@@ -152,13 +152,20 @@ class TestWaypoints:
         for wp in waypoints:
             assert wp["Name"], f"Waypoint at {wp['Latitude']},{wp['Longitude']} has empty name"
 
-    def test_route_markers_filtered(self, backend):
-        """Route start/end markers (type 5/6) must not appear as user waypoints."""
-        waypoints = backend.get_waypoints()
-        for wp in waypoints:
-            assert wp.get("Type") not in (5, 6), (
-                f"Route marker leaked into waypoints: {wp}"
-            )
+    def test_roundtrip(self, backend):
+        """Write a test waypoint, read it back, verify, then restore original POIs."""
+        original = backend.get_waypoints()
+        test_wp = [{"Name": "E2E_TestPOI", "Latitude": 59.3293, "Longitude": 18.0686}]
+        try:
+            backend.put_waypoints(test_wp)
+            result = backend.get_waypoints()
+            assert len(result) == 1
+            assert result[0]["Name"] == "E2E_TestPOI"
+            assert abs(result[0]["Latitude"] - 59.3293) < 1e-5
+            assert abs(result[0]["Longitude"] - 18.0686) < 1e-5
+        finally:
+            # Restore original POIs (may be empty)
+            backend.put_waypoints(original)
 
 
 class TestDeviceInfo:

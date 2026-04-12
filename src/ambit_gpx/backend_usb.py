@@ -15,7 +15,6 @@ from ambit_gpx.route_format import (
     Route,
     RoutePoint as FmtRoutePoint,
     decode_routes,
-    decode_waypoints,
     encode_routes,
     route_from_backend,
     route_to_backend,
@@ -44,21 +43,15 @@ class USBBackend:
         self._info: USBDeviceInfo | None = None
         self._routes_addr: int | None = None
         self._routes_size: int | None = None
-        self._waypoints_addr: int | None = None
-        self._waypoints_size: int | None = None
 
     def connect(self) -> None:
         self._info = self._usb.connect(kill_sds=self._kill_sds)
-        # Read memory map to find Routes/Waypoints flash addresses
+        # Read memory map to find Routes flash address
         mem = self._usb.get_memory_map()
         routes_area = mem.get("Routes")
         if routes_area:
             self._routes_addr = routes_area.addr
             self._routes_size = routes_area.size
-        wp_area = mem.get("Waypoints")
-        if wp_area:
-            self._waypoints_addr = wp_area.addr
-            self._waypoints_size = wp_area.size
 
     def close(self) -> None:
         self._usb.close(restart_sds=self._restart_sds)
@@ -159,16 +152,31 @@ class USBBackend:
         self._write_routes_flash([])
 
     def get_waypoints(self) -> list[dict]:
-        if self._waypoints_addr is None:
-            raise RuntimeError("Waypoints memory area not found in device memory map")
-        from ambit_gpx.route_format import WAYPOINT_HEAD_SIZE, WAYPOINT_RECORD_SIZE
-        import struct
-        # Read header to determine count, then read only needed bytes
-        header = self._usb.read_flash(self._waypoints_addr, WAYPOINT_HEAD_SIZE)
-        count = struct.unpack_from('<H', header, 2)[0]
-        if count == 0:
-            return []
-        needed = WAYPOINT_HEAD_SIZE + count * WAYPOINT_RECORD_SIZE
-        needed = min(needed, self._waypoints_size)
-        raw = self._usb.read_flash(self._waypoints_addr, needed)
-        return decode_waypoints(raw)
+        """Read all user POIs from the watch via NSP command 0x0B24."""
+        pois = self._usb.poi_read()
+        return [
+            {
+                "Name": p.name,
+                "Latitude": p.latitude,
+                "Longitude": p.longitude,
+                "Type": p.nsp_type,
+            }
+            for p in pois
+        ]
+
+    def put_waypoints(self, waypoints: list[dict]) -> None:
+        """Replace all user POIs on the watch.
+
+        Each dict must have 'Name', 'Latitude', 'Longitude'.
+        This replaces ALL existing POIs on the watch.
+        """
+        from ambit_gpx.poi_format import Poi
+        pois = [
+            Poi(
+                name=wp["Name"],
+                latitude=wp["Latitude"],
+                longitude=wp["Longitude"],
+            )
+            for wp in waypoints
+        ]
+        self._usb.poi_write(pois)

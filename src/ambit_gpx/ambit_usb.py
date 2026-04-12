@@ -39,6 +39,10 @@ CMD_DATA_TAIL = 0x0B18
 CMD_WRITE_START = 0x0B1B
 CMD_COMPACT_SERIAL = 0x0B1E
 CMD_MEMORY_MAP = 0x0B21
+CMD_NAV_SESSION = 0x0B26   # "start/reset navigation session" — required before 0x0B24/0x0B25
+CMD_POI_READ = 0x0B24
+CMD_POI_WRITE = 0x0B25
+CMD_POI_FINALIZE = 0x1201
 
 
 @dataclass
@@ -177,43 +181,59 @@ class AmbitUSB:
     def send_command(self, cmd: int, data: bytes = b"",
                      send_recv: int = 5, fmt: int = 9,
                      timeout_ms: int = 5000) -> tuple[int | None, int | None, bytes]:
-        """Send command, receive full multi-packet response. Returns (cmd_echo, sr, payload)."""
+        """Send command, receive full multi-packet response. Returns (cmd_echo, sr, payload).
+
+        Stale/async response packets whose cmd_echo doesn't match are discarded
+        so that a delayed watch notification from a previous command can't corrupt
+        the response to this command.
+        """
         packets = _build_packets(cmd, data, self._seq, send_recv, fmt)
         for pkt in packets:
             self._dev.write(b'\x00' + pkt)
         self._seq += 1
 
-        parts_expected = 1
-        parts_read = 0
-        cmd_echo = None
-        sr = None
-        payload_len = 0
-        first_chunk = b""
-        continuation_chunks: dict[int, bytes] = {}
+        # Attempt to receive the matching response, discarding stale packets.
+        # The outer loop retries the whole receive when a mismatched first-packet
+        # is detected; the inner loop collects all parts of a single response.
+        max_discards = 8
+        for _ in range(max_discards):
+            parts_expected = 1
+            parts_read = 0
+            cmd_echo = None
+            sr = None
+            payload_len = 0
+            first_chunk = b""
+            continuation_chunks: dict[int, bytes] = {}
 
-        while parts_read < parts_expected:
-            raw = self._dev.read(PKT_SIZE, timeout_ms=timeout_ms)
-            if not raw:
-                if parts_read == 0:
-                    return None, None, b""
+            while parts_read < parts_expected:
+                raw = self._dev.read(PKT_SIZE, timeout_ms=timeout_ms)
+                if not raw:
+                    if parts_read == 0:
+                        return None, None, b""
+                    break
+                rpkt = bytes(raw)
+                pkt_type = rpkt[2]
+
+                if pkt_type == MP_FIRST:
+                    parts_expected = struct.unpack_from("<H", rpkt, 4)[0]
+                    cmd_echo = struct.unpack_from(">H", rpkt, 8)[0]
+                    sr = struct.unpack_from("<H", rpkt, 10)[0]
+                    payload_len = struct.unpack_from("<I", rpkt, 16)[0]
+                    chunk_len = rpkt[3] - 12
+                    chunk = min(chunk_len, payload_len)
+                    first_chunk = bytes(rpkt[20:20 + chunk])
+                    parts_read = 1
+                elif pkt_type == MP_NEXT:
+                    part_idx = struct.unpack_from("<H", rpkt, 4)[0]
+                    chunk_len = rpkt[3]
+                    continuation_chunks[part_idx] = bytes(rpkt[8:8 + chunk_len])
+                    parts_read += 1
+
+            # Accept this response only if cmd_echo matches what we sent.
+            # Legacy init (cmd=0) is exempt — it echoes 0x0002 not 0x0000.
+            if cmd == 0x0000 or cmd_echo == cmd:
                 break
-            rpkt = bytes(raw)
-            pkt_type = rpkt[2]
-
-            if pkt_type == MP_FIRST:
-                parts_expected = struct.unpack_from("<H", rpkt, 4)[0]
-                cmd_echo = struct.unpack_from(">H", rpkt, 8)[0]
-                sr = struct.unpack_from("<H", rpkt, 10)[0]
-                payload_len = struct.unpack_from("<I", rpkt, 16)[0]
-                chunk_len = rpkt[3] - 12  # byte 3 = data section len including 12-byte header
-                chunk = min(chunk_len, payload_len)
-                first_chunk = bytes(rpkt[20:20 + chunk])
-                parts_read = 1
-            elif pkt_type == MP_NEXT:
-                part_idx = struct.unpack_from("<H", rpkt, 4)[0]
-                chunk_len = rpkt[3]  # byte 3 = data section len
-                continuation_chunks[part_idx] = bytes(rpkt[8:8 + chunk_len])
-                parts_read += 1
+            # Stale response: discard and wait for the next one.
 
         # Reassemble in correct order
         all_data = first_chunk
@@ -357,6 +377,94 @@ class AmbitUSB:
                 areas[name] = MemArea(name=name, addr=addr, size=size, checksum=checksum)
 
         return areas
+
+    def _hid_reconnect(self) -> None:
+        """Close and reopen the HID device and redo the legacy init.
+
+        Required after POI write operations (0x0B04/0x0B25/0x1201) because the
+        watch's NSP state machine does not allow a 0x0B24 read in the same
+        connection after a write sequence — it returns sr=258 until the HID
+        session is reset. Suuntolink always disconnects/reconnects between write
+        and subsequent read operations.
+        """
+        if self._dev:
+            self._dev.close()
+        time.sleep(0.3)
+        self._dev = hid.device()
+        self._dev.open(VID, PID)
+        self._dev.set_nonblocking(0)
+        self._seq = 0
+        _, sr, _ = self.send_command(
+            CMD_DEVICE_INFO,
+            data=bytes([0x02, 0x48, 0x03, 0x00]),
+            send_recv=1, fmt=0,
+        )
+        if sr != 2:
+            raise RuntimeError(f"Legacy re-init after POI write failed: sr={sr}")
+
+    def _nav_session(self) -> None:
+        """Send 0x0B26 to reset the watch's navigation session state.
+
+        Required before 0x0B24 (read) and before the 0x0B04+0x0B25+0x1201 write
+        sequence.
+        """
+        self._drain_stale_packets()
+        _, sr, _ = self.send_command(CMD_NAV_SESSION, b"")
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"nav_session (0x0B26) failed: sr={sr}")
+
+    def poi_read(self) -> list:
+        """Read all user POIs via NSP command 0x0B24. Returns list of Poi objects.
+
+        Sequence mirrors SDS: 0x0B26 (nav session) → 0x0B02 (count) → 0x0B24 (read).
+        When there are no POIs the watch returns sr=258 (not an error — means empty).
+        """
+        from ambit_gpx.poi_format import decode_poi_payload
+        self._nav_session()
+        self.send_command(CMD_WAYPOINT_COUNT, b"")
+        _, sr, data = self.send_command(CMD_POI_READ, b'\x00\x00\x00\x00')
+        if sr == 258:
+            return []   # watch signals "no POIs" with this code
+        if sr != 10:
+            raise RuntimeError(f"poi_read failed: sr={sr}")
+        return decode_poi_payload(data)
+
+    def poi_write(self, pois: list) -> None:
+        """Replace all user POIs on the watch.
+
+        Mirrors the full SDS write sequence:
+          0x0B26 (nav session) → 0x0B02 + 0x0B24 (required read-init) →
+          0x0B04 (delete all) → 0x0B25 × N (write each) → 0x1201 (finalize) →
+          HID reconnect (watch rejects 0x0B24 in same session after write).
+
+        The 0x0B02 + 0x0B24 read-init step is required; without it 0x0B25 is
+        accepted (sr=10) but silently not committed.
+        """
+        from ambit_gpx.poi_format import encode_poi_payload, encode_finalize_payload
+        self._nav_session()
+
+        # Step 1: read-init (required before write — mirrors SDS protocol)
+        self.send_command(CMD_WAYPOINT_COUNT, b"")
+        self.send_command(CMD_POI_READ, b'\x00\x00\x00\x00')  # sr=258 if empty, ok
+
+        # Step 2: delete all existing POIs
+        _, sr, _ = self.send_command(CMD_NAV_MEMORY_DELETE, b"")
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"poi_write: delete step failed: sr={sr}")
+
+        # Step 3: write each POI individually
+        for poi in pois:
+            payload = encode_poi_payload([poi])
+            _, sr, _ = self.send_command(CMD_POI_WRITE, payload)
+            if sr is not None and sr != 10:
+                raise RuntimeError(f"poi_write: write failed for '{poi.name}': sr={sr}")
+
+        # Step 4: finalize
+        fin = encode_finalize_payload(len(pois))
+        self.send_command(CMD_POI_FINALIZE, fin)
+
+        # Step 5: reset HID session so subsequent 0x0B24 reads work
+        self._hid_reconnect()
 
     def _drain_stale_packets(self) -> int:
         """Drain any stale packets from the HID read buffer. Returns count drained."""
