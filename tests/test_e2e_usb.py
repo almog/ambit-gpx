@@ -174,3 +174,48 @@ class TestDeviceInfo:
         assert info["serial"]
         assert info["model"]
         assert info["firmware"]
+
+
+class TestMetadataPreservation:
+    """Verify what metadata survives GPX roundtrip.
+
+    Tests the claim: "timestamps/descriptions on waypoints and routes
+    aren't preserved in roundtrip (GPX → watch → GPX loses them)"
+    """
+
+    def test_route_elevation_preserved(self, backend, tmp_path):
+        """Routes with varying elevation should preserve it on roundtrip."""
+        initial_count = len(backend.list_routes())
+
+        # Create GPX with elevation data
+        gpx_content = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
+  <trk>
+    <name>Elevation Test</name>
+    <trkseg>
+      <trkpt lat="32.0853" lon="34.7818"><ele>20</ele></trkpt>
+      <trkpt lat="32.0870" lon="34.7850"><ele>100</ele></trkpt>
+      <trkpt lat="32.0890" lon="34.7880"><ele>50</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
+"""
+        gpx_file = tmp_path / "elevation_test.gpx"
+        gpx_file.write_text(gpx_content)
+
+        from ambit_gpx.gpx_convert import gpx_to_route_points
+        name, points, _ = gpx_to_route_points(str(gpx_file), "Elevation Test")
+
+        # Import
+        new_id = backend.put_route(name, points)
+        try:
+            # Export and verify elevation was preserved
+            exported = backend.get_route(new_id)
+            assert len(exported) == 3
+            assert exported[0].get("Altitude") == 20
+            assert exported[1].get("Altitude") == 100
+            assert exported[2].get("Altitude") == 50
+        finally:
+            backend.delete_route(new_id)
+
