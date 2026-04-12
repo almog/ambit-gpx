@@ -22,13 +22,9 @@ from ambit_gpx.route_format import (
     ROUTE_INFO_HEAD_SIZE,
     ROUTE_INFO_SIZE,
     ROUTE_POINT_SIZE,
-    WAYPOINT_HEAD_MAGIC,
-    WAYPOINT_HEAD_SIZE,
-    WAYPOINT_RECORD_SIZE,
     Route,
     RoutePoint,
     decode_routes,
-    decode_waypoints,
     encode_routes,
     route_from_backend,
     route_to_backend,
@@ -527,40 +523,23 @@ class TestUSBBackend:
         assert all_routes[2].point_count == 2
 
     def test_get_waypoints(self):
+        from unittest.mock import MagicMock
         from ambit_gpx.backend_usb import USBBackend
-        routes = self._make_test_routes()
-        mock_usb = self._make_mock_usb(routes)
+        from ambit_gpx.poi_format import Poi
 
-        # Build waypoint flash data: two route markers (filtered out) and one user POI
-        wp_data = _build_waypoint_flash([
-            {"Latitude": 32.0853, "Longitude": 34.7818, "Name": "Start", "RouteName": "Route 1", "Type": 5, "Flag": 0},
-            {"Latitude": 32.0910, "Longitude": 34.7900, "Name": "End", "RouteName": "Route 1", "Type": 6, "Flag": 1},
-            {"Latitude": 32.1000, "Longitude": 34.8000, "Name": "Home", "RouteName": "", "Type": 0},
-        ])
-        wp_data += b'\xff' * (1024 - len(wp_data))
-
-        # Make read_flash return different data based on address
-        route_data = self._make_route_data(routes)
-        route_data += b'\xff' * (130000 - len(route_data))
-
-        def mock_read_flash(addr, size):
-            if addr == 0x5000:
-                return wp_data
-            return route_data
-
-        mock_usb.read_flash.side_effect = mock_read_flash
+        mock_usb = MagicMock()
+        mock_usb.poi_read.return_value = [
+            Poi(name="Home", latitude=32.1000, longitude=34.8000, nsp_type=9),
+        ]
 
         backend = USBBackend.__new__(USBBackend)
         backend._usb = mock_usb
-        backend._routes_addr = 0x14C080
-        backend._routes_size = 130000
-        backend._waypoints_addr = 0x5000
-        backend._waypoints_size = 1024
 
         waypoints = backend.get_waypoints()
         assert len(waypoints) == 1
         assert waypoints[0]["Name"] == "Home"
         assert abs(waypoints[0]["Latitude"] - 32.1000) < 1e-6
+        assert abs(waypoints[0]["Longitude"] - 34.8000) < 1e-6
 
 
 # ---------------------------------------------------------------------------
@@ -603,116 +582,3 @@ class TestRealFlashValidation:
     def test_max_slots_is_50(self):
         assert MAX_ROUTE_SLOTS == 50
 
-
-# ---------------------------------------------------------------------------
-# Waypoint decoding
-# ---------------------------------------------------------------------------
-
-def _build_waypoint_flash(waypoints: list[dict]) -> bytes:
-    """Build a minimal waypoints flash blob for testing.
-
-    Each waypoint dict may include a ``Type`` key (defaults to 0). Types 5 and 6
-    are interpreted by the watch as route start/end markers.
-    """
-    header = struct.pack('<HH', WAYPOINT_HEAD_MAGIC, len(waypoints))
-    header += b'\xff' * (WAYPOINT_HEAD_SIZE - len(header))
-
-    records = bytearray()
-    for wp in waypoints:
-        lat_raw = int(round(wp["Latitude"] * COORD_SCALE))
-        lon_raw = int(round(wp["Longitude"] * COORD_SCALE))
-        name = wp.get("Name", "")
-        route_name = wp.get("RouteName", "")
-        wp_type = wp.get("Type", 0)
-        flag = wp.get("Flag", 0)
-        name_bytes = name.encode('utf-8')[:15] + b'\x00' * (16 - min(len(name.encode('utf-8')), 15))
-        route_bytes = route_name.encode('utf-8')[:15] + b'\x00' * (16 - min(len(route_name.encode('utf-8')), 15))
-        rec = struct.pack('<ii', lat_raw, lon_raw)
-        rec += name_bytes[:16]
-        rec += route_bytes[:16]
-        # timestamp (7 bytes: year H + month/day/hour/min/sec B) + flag B + type H + extra H
-        rec += struct.pack('<HBBBBBBHH', 2012, 1, 1, 0, 0, 0, flag, wp_type, 0)
-        records.extend(rec)
-
-    return header + bytes(records)
-
-
-class TestWaypointDecode:
-    def test_empty_waypoints(self):
-        header = struct.pack('<HH', WAYPOINT_HEAD_MAGIC, 0)
-        header += b'\xff' * (WAYPOINT_HEAD_SIZE - len(header))
-        result = decode_waypoints(header)
-        assert result == []
-
-    def test_decode_single_user_poi(self):
-        wps = [{"Latitude": 32.0853, "Longitude": 34.7818, "Name": "Home", "RouteName": "", "Type": 0}]
-        data = _build_waypoint_flash(wps)
-        result = decode_waypoints(data)
-        assert len(result) == 1
-        assert abs(result[0]["Latitude"] - 32.0853) < 1e-6
-        assert abs(result[0]["Longitude"] - 34.7818) < 1e-6
-        assert result[0]["Name"] == "Home"
-        assert result[0]["Type"] == 0
-
-    def test_route_markers_filtered_by_default(self):
-        """Type 5 (route start) and type 6 (route end) are filtered by default."""
-        wps = [
-            {"Latitude": 32.0853, "Longitude": 34.7818, "Name": "Start", "RouteName": "Route 1", "Type": 5, "Flag": 0},
-            {"Latitude": 32.0910, "Longitude": 34.7900, "Name": "End", "RouteName": "Route 1", "Type": 6, "Flag": 1},
-            {"Latitude": 30.5359, "Longitude": 34.7902, "Name": "Camp", "RouteName": "", "Type": 0},
-        ]
-        data = _build_waypoint_flash(wps)
-        result = decode_waypoints(data)
-        assert len(result) == 1
-        assert result[0]["Name"] == "Camp"
-
-    def test_include_route_markers(self):
-        """Passing include_route_markers=True returns every record."""
-        wps = [
-            {"Latitude": 32.0853, "Longitude": 34.7818, "Name": "Start", "RouteName": "Route 1", "Type": 5},
-            {"Latitude": 32.0910, "Longitude": 34.7900, "Name": "End", "RouteName": "Route 1", "Type": 6},
-            {"Latitude": 30.5359, "Longitude": 34.7902, "Name": "Camp", "RouteName": "", "Type": 0},
-        ]
-        data = _build_waypoint_flash(wps)
-        result = decode_waypoints(data, include_route_markers=True)
-        assert len(result) == 3
-        assert [w["Type"] for w in result] == [5, 6, 0]
-
-    def test_all_route_markers_returns_empty(self):
-        """If the flash area only has route markers, nothing is returned by default."""
-        wps = [
-            {"Latitude": 32.0, "Longitude": 34.0, "Name": "Start", "RouteName": "R1", "Type": 5},
-            {"Latitude": 33.0, "Longitude": 35.0, "Name": "End", "RouteName": "R1", "Type": 6},
-        ]
-        data = _build_waypoint_flash(wps)
-        result = decode_waypoints(data)
-        assert result == []
-
-    def test_data_too_short_raises(self):
-        with pytest.raises(ValueError, match="too short"):
-            decode_waypoints(b'\x00' * 10)
-
-    def test_count_exceeds_data_raises(self):
-        header = struct.pack('<HH', WAYPOINT_HEAD_MAGIC, 100)
-        header += b'\xff' * (WAYPOINT_HEAD_SIZE - len(header))
-        with pytest.raises(ValueError, match="too short"):
-            decode_waypoints(header)
-
-    def test_record_count_limits_decoding(self):
-        """Header count controls how many records are decoded, ignoring trailing data."""
-        wps = [
-            {"Latitude": 32.0, "Longitude": 34.0, "Name": "A", "RouteName": "", "Type": 0},
-            {"Latitude": 33.0, "Longitude": 35.0, "Name": "B", "RouteName": "", "Type": 0},
-        ]
-        data = _build_waypoint_flash(wps)
-        # Append extra record data beyond the count
-        extra_rec = b'\x00' * WAYPOINT_RECORD_SIZE
-        data += extra_rec
-        result = decode_waypoints(data)
-        assert len(result) == 2
-
-    def test_record_size_is_52(self):
-        assert WAYPOINT_RECORD_SIZE == 52
-
-    def test_header_size_is_32(self):
-        assert WAYPOINT_HEAD_SIZE == 32
