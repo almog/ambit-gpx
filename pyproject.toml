@@ -23,6 +23,7 @@ dev = ["pytest>=8.0"]
 markers = [
     "e2e: end-to-end tests requiring a connected Ambit watch (deselected by default)",
 ]
+# Backend selection: use -k usb or -k sds to run one backend only
 addopts = "-m 'not e2e'"
 
 [build-system]

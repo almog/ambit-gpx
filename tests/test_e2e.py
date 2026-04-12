@@ -1,17 +1,17 @@
 """
-End-to-end tests against a real Suunto Ambit3 Peak over USB.
+End-to-end tests against a real Suunto Ambit3 Peak.
 
-Requires the watch to be connected via USB cable.
-Skipped by default — run with: pytest -m e2e
+Runs against both the USB and SDS backends. Skipped by default.
 
-These tests are non-destructive: any route imported during testing
-is deleted in teardown.
+    pytest -m e2e           # both backends
+    pytest -m e2e -k usb    # USB only
+    pytest -m e2e -k sds    # SDS only (requires Suuntolink running)
+
+Tests are non-destructive: any data written during testing is deleted in teardown.
 """
 
 import gpxpy
 import pytest
-
-from ambit_gpx.backend_usb import USBBackend
 
 pytestmark = pytest.mark.e2e
 
@@ -31,14 +31,19 @@ TEST_GPX = """\
 """
 
 
-@pytest.fixture
-def backend():
-    """Connect to a real watch. Fresh connection per test for clean USB state."""
-    b = USBBackend(kill_sds=True, restart_sds=False)
+@pytest.fixture(params=["usb", "sds"])
+def backend(request):
+    """Connect to a real watch via the specified backend."""
+    if request.param == "usb":
+        from ambit_gpx.backend_usb import USBBackend
+        b = USBBackend(kill_sds=True, restart_sds=False)
+    else:
+        from ambit_gpx.backend_sds import SDSBackend
+        b = SDSBackend()
     try:
         b.connect()
     except Exception as e:
-        pytest.skip(f"Watch not connected: {e}")
+        pytest.skip(f"Backend {request.param!r} not available: {e}")
     yield b
     b.close()
 
