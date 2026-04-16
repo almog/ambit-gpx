@@ -389,9 +389,17 @@ class AmbitUSB:
         """
         if self._dev:
             self._dev.close()
-        time.sleep(0.3)
-        self._dev = hid.device()
-        self._dev.open(VID, PID)
+        # Retry with backoff: the watch occasionally needs more than 300 ms
+        # to make the HID device available again after a write sequence.
+        for attempt in range(4):
+            time.sleep(0.3 * (attempt + 1))
+            try:
+                self._dev = hid.device()
+                self._dev.open(VID, PID)
+                break
+            except OSError:
+                if attempt == 3:
+                    raise
         self._dev.set_nonblocking(0)
         self._seq = 0
         _, sr, _ = self.send_command(

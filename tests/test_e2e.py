@@ -138,13 +138,17 @@ class TestWaypoints:
         assert isinstance(waypoints, list)
 
     def test_waypoints_have_required_fields(self, backend):
-        waypoints = backend.get_waypoints()
-        if not waypoints:
-            pytest.skip("No waypoints on watch")
-        wp = waypoints[0]
-        assert "Latitude" in wp
-        assert "Longitude" in wp
-        assert "Name" in wp
+        original = backend.get_waypoints()
+        try:
+            backend.put_waypoints([{"Name": "FieldTest", "Latitude": 40.7128, "Longitude": -74.0060}])
+            waypoints = backend.get_waypoints()
+            assert len(waypoints) >= 1
+            wp = waypoints[0]
+            assert "Latitude" in wp
+            assert "Longitude" in wp
+            assert "Name" in wp
+        finally:
+            backend.put_waypoints(original)
 
     def test_waypoint_coordinates_valid(self, backend):
         waypoints = backend.get_waypoints()
