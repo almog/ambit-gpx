@@ -218,6 +218,8 @@ uv run ambit-gpx --backend usb list    # use direct USB backend (default)
 
 The backend can also be set via the `AMBIT_BACKEND` environment variable.
 
+> **SDS backend limitation:** The SDS LegacyPOI API ignores the `name` field on waypoints and auto-assigns a timestamp-based name (`YYMMDDTHH:MM:SS`). Custom waypoint names can only be set from the watch UI. For full name control, use the default `usb` backend.
+
 ---
 
 ## How it works
