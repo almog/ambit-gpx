@@ -21,19 +21,19 @@ No Suuntolink required.
 **With [pipx](https://pipx.pypa.io/) (recommended — installs `ambit-gpx` as a standalone tool):**
 
 ```bash
-pipx install "git+https://github.com/almog/suunto-ambit-import-gpx[usb]"
+pipx install "git+https://github.com/almog/ambit-gpx[usb]"
 ```
 
 **With [uv](https://docs.astral.sh/uv/getting-started/installation/):**
 
 ```bash
-uv tool install "git+https://github.com/almog/suunto-ambit-import-gpx[usb]"
+uv tool install "git+https://github.com/almog/ambit-gpx[usb]"
 ```
 
 **From source:**
 
 ```bash
-git clone https://github.com/almog/suunto-ambit-import-gpx
+git clone https://github.com/almog/ambit-gpx
 cd suunto-ambit-import-gpx
 uv sync --extra usb
 ```
