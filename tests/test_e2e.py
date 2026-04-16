@@ -43,7 +43,7 @@ def backend(request):
     try:
         b.connect()
     except Exception as e:
-        pytest.skip(f"Backend {request.param!r} not available: {e}")
+        pytest.exit(f"Backend {request.param!r} not available: {e}", returncode=1)
     yield b
     b.close()
 
@@ -56,7 +56,7 @@ class TestListRoutes:
     def test_routes_have_required_fields(self, backend):
         headers = backend.list_routes()
         if not headers:
-            pytest.skip("No routes on watch")
+            pytest.fail("No routes on watch")
         h = headers[0]
         assert "Id" in h
         assert "Name" in h
@@ -72,7 +72,7 @@ class TestExportRoute:
     def test_get_route_returns_points(self, backend):
         headers = backend.list_routes()
         if not headers:
-            pytest.skip("No routes on watch")
+            pytest.fail("No routes on watch")
         points = backend.get_route(headers[0]["Id"])
         assert isinstance(points, list)
         assert len(points) == headers[0]["RoutePointCount"]
@@ -80,7 +80,7 @@ class TestExportRoute:
     def test_points_have_coordinates(self, backend):
         headers = backend.list_routes()
         if not headers:
-            pytest.skip("No routes on watch")
+            pytest.fail("No routes on watch")
         points = backend.get_route(headers[0]["Id"])
         for p in points:
             assert -90 <= p["Latitude"] <= 90

@@ -63,8 +63,19 @@ class SDSBackend:
         return DeviceInfo(serial=self._serial or "", model="Ambit3 Peak", firmware=self._firmware)
 
     def list_routes(self) -> list[RouteHeader]:
-        resp = self._client.get_route_list(self._serial)
-        if resp.get("Status") != 200:
+        import time
+        for attempt in range(3):
+            resp = self._client.get_route_list(self._serial)
+            if resp.get("Status") == 200:
+                break
+            if resp.get("Status") == 409:
+                if attempt < 2:
+                    time.sleep(2)
+                    continue
+                raise RuntimeError(
+                    "Watch route list is locked (409 Conflict). "
+                    "Quit and reopen Suuntolink to reset the connection, then retry."
+                )
             raise RuntimeError(f"Failed to list routes (status {resp.get('Status')})")
         ids = (resp.get("Body") or {}).get("Content", {}).get("ids") or []
         cache = _load_cache().get(self._serial, {})

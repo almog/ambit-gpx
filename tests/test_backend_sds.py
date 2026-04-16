@@ -74,6 +74,37 @@ class TestConnect:
                 backend.connect()
 
 
+class TestListRoutes:
+    def test_409_raises_reconnect_message(self):
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_route_list.return_value = {"Status": 409, "Body": None}
+        with pytest.raises(RuntimeError, match="Quit and reopen Suuntolink"):
+            b.list_routes()
+
+    def test_409_retried_before_raising(self):
+        """Transient 409s are retried up to 3 times before giving up."""
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_route_list.return_value = {"Status": 409, "Body": None}
+        with patch("time.sleep"):  # don't actually wait
+            with pytest.raises(RuntimeError, match="Quit and reopen Suuntolink"):
+                b.list_routes()
+        assert client.get_route_list.call_count == 3
+
+    def test_409_clears_on_retry(self):
+        """If 409 clears on retry the call succeeds."""
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_route_list.side_effect = [
+            {"Status": 409, "Body": None},
+            {"Status": 200, "Body": {"Content": {"ids": []}}},
+        ]
+        with patch("time.sleep"):
+            result = b.list_routes()
+        assert result == []
+
+
 class TestGetDeviceInfo:
     def test_returns_all_fields(self):
         client = MagicMock()
