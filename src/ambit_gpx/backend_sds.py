@@ -36,6 +36,7 @@ class SDSBackend:
     def __init__(self):
         self._client: SDSClient | None = None
         self._serial: str | None = None
+        self._firmware: str = ""
 
     def connect(self) -> None:
         client, port = connect(auto_start=True)
@@ -43,12 +44,15 @@ class SDSBackend:
         if resp.get("Status") != 200:
             client.close()
             raise RuntimeError("Could not reach connected devices via SDS")
-        serials = (resp.get("Body") or {}).get("Devices", [])
+        body = resp.get("Body") or {}
+        serials = body.get("Devices", [])
         if not serials:
             client.close()
             raise RuntimeError("No watch connected")
         self._client = client
         self._serial = serials[0]
+        device_info = body.get(self._serial, {}).get("DeviceInfo", {})
+        self._firmware = device_info.get("SwVersion", "")
 
     def close(self) -> None:
         if self._client:
@@ -56,7 +60,7 @@ class SDSBackend:
             self._client = None
 
     def get_device_info(self) -> DeviceInfo:
-        return DeviceInfo(serial=self._serial or "", model="Ambit3 Peak", firmware="")
+        return DeviceInfo(serial=self._serial or "", model="Ambit3 Peak", firmware=self._firmware)
 
     def list_routes(self) -> list[RouteHeader]:
         resp = self._client.get_route_list(self._serial)
@@ -75,7 +79,7 @@ class SDSBackend:
     def get_route(self, route_id: int) -> list[RoutePoint]:
         resp = self._client.get_route(self._serial, route_id)
         if resp.get("Status") != 200:
-            raise RuntimeError(f"Failed to get route {route_id} (status {resp.get('Status')})")
+            raise RuntimeError(f"Route {route_id} not found")
         raw_points = (resp.get("Body") or {}).get("RoutePoints") or []
         return [
             RoutePoint(
@@ -150,14 +154,27 @@ class SDSBackend:
         resp = self._client.get_waypoints(self._serial)
         if resp.get("Status") != 200:
             raise RuntimeError(f"Failed to get waypoints (status {resp.get('Status')})")
-        body = resp.get("Body") or {}
-        return (
-            body.get("POIs")
-            or body.get("Waypoints")
-            or body.get("Content", {}).get("POIs")
-            or body.get("Content", {}).get("Waypoints")
-            or []
-        )
+        body = resp.get("Body")
+        if isinstance(body, list):
+            raw = body
+        else:
+            body = body or {}
+            raw = (
+                body.get("POIs")
+                or body.get("Waypoints")
+                or body.get("Content", {}).get("POIs")
+                or body.get("Content", {}).get("Waypoints")
+                or []
+            )
+        return [
+            {
+                "Name": wp.get("Name", wp.get("name", "")).rstrip(),
+                "Latitude": wp.get("Latitude", wp.get("latitude", 0.0)),
+                "Longitude": wp.get("Longitude", wp.get("longitude", 0.0)),
+                "Altitude": wp.get("Altitude", wp.get("altitude", 0.0)),
+            }
+            for wp in raw
+        ]
 
     def put_waypoints(self, waypoints: list[dict]) -> None:
         import time
