@@ -159,17 +159,26 @@ class TestWaypoints:
 
     def test_roundtrip(self, backend):
         """Write a test waypoint, read it back, verify, then restore original POIs."""
+        from ambit_gpx.backend_sds import SDSBackend
+
         original = backend.get_waypoints()
         test_wp = [{"Name": "E2E_TestPOI", "Latitude": 59.3293, "Longitude": 18.0686}]
         try:
             backend.put_waypoints(test_wp)
             result = backend.get_waypoints()
             assert len(result) == 1
-            assert result[0]["Name"] == "E2E_TestPOI"
+            if isinstance(backend, SDSBackend):
+                # SDS LegacyPOI API auto-assigns names from the creation timestamp;
+                # custom names cannot be set via this API (watch ignores name field).
+                assert result[0]["Name"]  # non-empty
+            else:
+                assert result[0]["Name"] == "E2E_TestPOI"
             assert abs(result[0]["Latitude"] - 59.3293) < 1e-5
             assert abs(result[0]["Longitude"] - 18.0686) < 1e-5
         finally:
-            # Restore original POIs (may be empty)
+            # Restore original POIs (may be empty).
+            # For SDS: _creation is preserved so the original creation timestamp
+            # is sent back, which may preserve watch-assigned names.
             backend.put_waypoints(original)
 
 

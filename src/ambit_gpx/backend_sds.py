@@ -172,6 +172,10 @@ class SDSBackend:
                 "Latitude": wp.get("Latitude", wp.get("latitude", 0.0)),
                 "Longitude": wp.get("Longitude", wp.get("longitude", 0.0)),
                 "Altitude": wp.get("Altitude", wp.get("altitude", 0.0)),
+                # Preserved internally so put_waypoints can restore the exact
+                # creation timestamp (which SDS uses to derive the POI name).
+                "_creation": wp.get("creation"),
+                "_type": wp.get("type", 0),
             }
             for wp in raw
         ]
@@ -180,11 +184,10 @@ class SDSBackend:
         import time
         pois = [
             {
-                "creation": int(time.time()),
-                "type": 0,
+                "creation": wp.get("_creation") or int(time.time()),
+                "type": wp.get("_type", 0),
                 "latitude": wp["Latitude"],
                 "longitude": wp["Longitude"],
-                "altitude": wp.get("Altitude", 0.0),
                 "name": wp["Name"],
             }
             for wp in waypoints
