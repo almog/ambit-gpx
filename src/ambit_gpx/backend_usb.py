@@ -180,3 +180,11 @@ class USBBackend:
             for wp in waypoints
         ]
         self._usb.poi_write(pois)
+
+    def sync_gps(self, source: str | None = None, force: bool = False) -> dict:
+        """Update assisted GPS orbit data over direct USB."""
+        from ambit_gpx.gps_orbit import load_gps_orbit_data
+        data = load_gps_orbit_data(source)
+        result = self._usb.gps_orbit_write(data, force=force)
+        result["backend"] = "usb"
+        return result

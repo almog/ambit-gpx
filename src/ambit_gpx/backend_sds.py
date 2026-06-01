@@ -206,3 +206,24 @@ class SDSBackend:
         resp = self._client.post_waypoints(self._serial, pois)
         if resp.get("Status") != 200:
             raise RuntimeError(f"Failed to write waypoints (status {resp.get('Status')})")
+
+    def sync_gps(self, source: str | None = None, force: bool = False) -> dict:
+        """Update assisted GPS/SGEE data through SuuntoLink's SDS API."""
+        if source:
+            raise RuntimeError("--file is only supported with the usb backend")
+        resp = self._client.get_sgee(self._serial, forced=force)
+        if resp.get("Status") != 200:
+            raise RuntimeError(f"Failed to check GPS data (status {resp.get('Status')})")
+        body = resp.get("Body") or {}
+        available = bool(body.get("Available") or body.get("GPSSGEEUpdateAvailable"))
+        gps_uri = body.get("GPSSGEEFileURI") or body.get("GpsSGEEFileURI")
+        glonass_uri = body.get("GlonassSGEEFileURI")
+        if not available and not force:
+            return {"status": "up_to_date", "backend": "sds"}
+        if not gps_uri:
+            raise RuntimeError("SDS did not return a GPS SGEE file URI")
+
+        post = self._client.post_sgee(self._serial, gps_uri, glonass_uri)
+        if post.get("Status") != 200:
+            raise RuntimeError(f"Failed to start GPS data update (status {post.get('Status')})")
+        return {"status": "started", "backend": "sds", "gps_uri": gps_uri}

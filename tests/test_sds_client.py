@@ -135,6 +135,31 @@ class TestSdsClientMethods:
         assert msg["Method"] == "GET"
         assert msg["Uri"] == "suunto://SDS/ConnectedDevices"
 
+    def test_get_sgee_uri_and_body(self, client):
+        with patch("ambit_gpx.sds_client._load_suuntolink_config", return_value={
+            "appKey": "app",
+            "serverUrl": "https://server.example",
+        }):
+            client.get_sgee(SERIAL, forced=True)
+        msg = client._send.call_args[0][0]
+        assert msg["Method"] == "GET"
+        assert msg["Uri"] == "suunto://SDS/SGEE/Version"
+        assert msg["Body"]["Serial"] == SERIAL
+        assert msg["Body"]["Forced"] is True
+        assert msg["Body"]["AppKey"] == "app"
+        assert msg["Body"]["ServerUri"] == "https://server.example"
+
+    def test_post_sgee_uri_and_body(self, client):
+        client.post_sgee(SERIAL, "gps.bin", "glonass.bin")
+        msg = client._send.call_args[0][0]
+        assert msg["Method"] == "POST"
+        assert msg["Uri"] == "suunto://SDS/SGEE"
+        assert msg["Body"] == {
+            "Serial": SERIAL,
+            "GPSSGEEFileURI": "gps.bin",
+            "GlonassSGEEFileURI": "glonass.bin",
+        }
+
     def test_get_route_list_uri(self, client):
         client.get_route_list(SERIAL)
         msg = client._send.call_args[0][0]

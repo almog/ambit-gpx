@@ -281,3 +281,45 @@ class TestDelete:
     def test_closes_backend(self, runner, patch_backend):
         runner.invoke(cli, ["--backend", "sds", "delete", "1"])
         patch_backend.close.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# sync-gps
+# ---------------------------------------------------------------------------
+
+class TestSyncGps:
+    def test_sync_gps_updated_message(self, runner, patch_backend):
+        patch_backend.sync_gps.return_value = {"status": "updated", "bytes": 71426}
+        result = runner.invoke(cli, ["--backend", "sds", "sync-gps"])
+        assert result.exit_code == 0
+        assert "GPS data updated" in result.output
+        patch_backend.sync_gps.assert_called_once_with(source=None, force=False)
+
+    def test_sync_gps_up_to_date_message(self, runner, patch_backend):
+        patch_backend.sync_gps.return_value = {"status": "up_to_date"}
+        result = runner.invoke(cli, ["--backend", "sds", "sync-gps"])
+        assert result.exit_code == 0
+        assert "already up to date" in result.output
+
+    def test_sync_gps_started_message(self, runner, patch_backend):
+        patch_backend.sync_gps.return_value = {"status": "started"}
+        result = runner.invoke(cli, ["--backend", "sds", "sync-gps"])
+        assert result.exit_code == 0
+        assert "started via SuuntoLink" in result.output
+
+    def test_sync_gps_passes_file_and_force(self, runner, patch_backend, tmp_path):
+        source = tmp_path / "gps.bin"
+        source.write_bytes(b"x")
+        patch_backend.sync_gps.return_value = {"status": "updated"}
+        result = runner.invoke(cli, ["--backend", "sds", "sync-gps", "--file", str(source), "--force"])
+        assert result.exit_code == 0
+        patch_backend.sync_gps.assert_called_once_with(source=str(source), force=True)
+
+    def test_sync_gps_failure_exits_nonzero(self, runner):
+        backend = _make_mock_backend()
+        backend.sync_gps.side_effect = RuntimeError("failed")
+        with patch("ambit_gpx.cli._create_backend", return_value=backend):
+            result = runner.invoke(cli, ["--backend", "sds", "sync-gps"])
+        assert result.exit_code != 0
+        assert "Error: failed" in result.output
+        backend.close.assert_called_once()

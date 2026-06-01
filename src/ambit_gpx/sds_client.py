@@ -29,6 +29,17 @@ _VENDOR_SDS = os.path.join(os.path.dirname(__file__), "..", "..", "vendor", "suu
 # Use system install if available, otherwise fall back to vendored copy
 SDS_BINARY = _SYSTEM_SDS if os.path.exists(_SYSTEM_SDS) else os.path.normpath(_VENDOR_SDS)
 SDS_WORKDIR = os.path.dirname(SDS_BINARY)
+SUUNTOLINK_CONFIG = "/Applications/Suuntolink.app/Contents/Resources/app/production.json"
+DEFAULT_SGEE_SERVER_URL = "https://devices.suunto-operations.com"
+
+
+def _load_suuntolink_config() -> dict:
+    """Return SuuntoLink's public config values when available."""
+    try:
+        with open(SUUNTOLINK_CONFIG, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +114,42 @@ class SDSClient:
             "Method": "GET",
             "Uri": "suunto://SDS/ConnectedDevices",
             "Body": "",
+        })
+
+    def get_sgee(self, serial: str, forced: bool = False) -> dict:
+        """Ask SDS whether assisted GPS/SGEE data is available."""
+        config = _load_suuntolink_config()
+        app_key = config.get("appKey") or os.environ.get("AMBIT_SGEE_APP_KEY", "")
+        server_url = (
+            config.get("serverUrl")
+            or os.environ.get("AMBIT_SGEE_SERVER_URL")
+            or DEFAULT_SGEE_SERVER_URL
+        )
+        return self._send({
+            "Type": "Request",
+            "Method": "GET",
+            "Uri": "suunto://SDS/SGEE/Version",
+            "Body": {
+                "AppKey": app_key,
+                "Forced": forced,
+                "Serial": serial,
+                "ServerUri": server_url,
+            },
+        })
+
+    def post_sgee(self, serial: str, gps_uri: str, glonass_uri: str | None = None) -> dict:
+        """Start an SDS assisted GPS/SGEE update."""
+        body = {
+            "Serial": serial,
+            "GPSSGEEFileURI": gps_uri,
+        }
+        if glonass_uri:
+            body["GlonassSGEEFileURI"] = glonass_uri
+        return self._send({
+            "Type": "Request",
+            "Method": "POST",
+            "Uri": "suunto://SDS/SGEE",
+            "Body": body,
         })
 
     # ------------------------------------------------------------------

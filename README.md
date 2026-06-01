@@ -115,6 +115,16 @@ $ uv run ambit-gpx waypoints
 Exported 12 waypoints → waypoints.gpx
 ```
 
+Update assisted GPS data so the watch can acquire GPS faster:
+
+```
+$ uv run ambit-gpx sync-gps
+GPS data updated (71426 bytes).
+
+$ uv run ambit-gpx sync-gps
+GPS data already up to date.
+```
+
 ---
 
 ## Command reference
@@ -204,6 +214,18 @@ uv run ambit-gpx waypoints backup.gpx
 # Edit backup.gpx to add your new <wpt> elements, then write back:
 uv run ambit-gpx import-waypoints backup.gpx
 ```
+
+### `sync-gps`
+
+```bash
+uv run ambit-gpx sync-gps                    # download and write current assisted GPS data
+uv run ambit-gpx sync-gps --file gps.bin     # write a local GPS orbit binary
+uv run ambit-gpx --backend sds sync-gps      # use Suuntolink's SGEE updater
+```
+
+Updates the watch's assisted GPS / SGEE data. This is the same class of GPS orbit data SuuntoLink/Suunto App syncs to reduce time to first GPS fix.
+
+With the default USB backend, the command downloads the current GPS orbit binary and writes it directly to the watch. If the watch already has the same data, it skips the write and reports that GPS data is already up to date.
 
 ---
 

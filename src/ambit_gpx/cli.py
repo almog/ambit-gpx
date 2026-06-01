@@ -384,5 +384,37 @@ def cmd_import_waypoints(ctx, gpx_file):
         backend.close()
 
 
+# ---------------------------------------------------------------------------
+# sync-gps
+# ---------------------------------------------------------------------------
+
+@cli.command("sync-gps")
+@click.option("--file", "source", type=click.Path(exists=True), default=None,
+              help="Use a local GPS orbit binary instead of downloading current data")
+@click.option("--force", is_flag=True, help="Write/start update even if the backend reports data is current")
+@click.pass_context
+def cmd_sync_gps(ctx, source, force):
+    """Update assisted GPS data so the watch gets a faster GPS fix."""
+    backend = _get_backend(ctx)
+    try:
+        result = backend.sync_gps(source=source, force=force)
+        status = result.get("status")
+        if status == "up_to_date":
+            click.echo("GPS data already up to date.")
+        elif status == "updated":
+            size = result.get("bytes")
+            suffix = f" ({size} bytes)" if size else ""
+            click.echo(f"GPS data updated{suffix}.")
+        elif status == "started":
+            click.echo("GPS data update started via SuuntoLink.")
+        else:
+            click.echo(f"GPS data sync finished: {status or 'unknown status'}")
+    except (RuntimeError, AttributeError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    finally:
+        backend.close()
+
+
 if __name__ == "__main__":
     cli()

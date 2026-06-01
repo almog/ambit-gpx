@@ -228,3 +228,53 @@ class TestGetWaypoints:
         assert "Longitude" in wps[0]
         assert "Altitude" in wps[0]
         assert "name" not in wps[0]
+
+
+class TestSyncGps:
+    def test_up_to_date_when_no_sgee_available(self):
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_sgee.return_value = {"Status": 200, "Body": {"Available": False}}
+        result = b.sync_gps()
+        assert result["status"] == "up_to_date"
+        client.post_sgee.assert_not_called()
+
+    def test_starts_sgee_update_when_available(self):
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_sgee.return_value = {
+            "Status": 200,
+            "Body": {
+                "Available": True,
+                "GPSSGEEFileURI": "gps.bin",
+                "GlonassSGEEFileURI": "glonass.bin",
+            },
+        }
+        client.post_sgee.return_value = {"Status": 200, "Body": {}}
+        result = b.sync_gps()
+        assert result["status"] == "started"
+        client.post_sgee.assert_called_once_with(SERIAL, "gps.bin", "glonass.bin")
+
+    def test_force_starts_update_even_when_not_available(self):
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_sgee.return_value = {
+            "Status": 200,
+            "Body": {"Available": False, "GPSSGEEFileURI": "gps.bin"},
+        }
+        client.post_sgee.return_value = {"Status": 200, "Body": {}}
+        result = b.sync_gps(force=True)
+        assert result["status"] == "started"
+
+    def test_file_source_rejected_for_sds(self):
+        client = MagicMock()
+        b = _make_backend(client)
+        with pytest.raises(RuntimeError, match="--file"):
+            b.sync_gps(source="gps.bin")
+
+    def test_missing_uri_raises(self):
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_sgee.return_value = {"Status": 200, "Body": {"Available": True}}
+        with pytest.raises(RuntimeError, match="file URI"):
+            b.sync_gps()

@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import time
+import hashlib
 from dataclasses import dataclass
 
 import hid
@@ -33,6 +34,7 @@ CMD_WAYPOINT_COUNT = 0x0B02
 CMD_WAYPOINT_READ = 0x0B03
 CMD_NAV_MEMORY_DELETE = 0x0B04
 CMD_WAYPOINT_WRITE = 0x0B05
+CMD_GPS_ORBIT_HEAD = 0x0B15
 CMD_DATA_WRITE = 0x0B16
 CMD_LOG_READ = 0x0B17
 CMD_DATA_TAIL = 0x0B18
@@ -43,6 +45,8 @@ CMD_NAV_SESSION = 0x0B26   # "start/reset navigation session" — required befor
 CMD_POI_READ = 0x0B24
 CMD_POI_WRITE = 0x0B25
 CMD_POI_FINALIZE = 0x1201
+GPS_ORBIT_START = 0x000704E0
+GPS_ORBIT_CHUNK_SIZE = 0x0400
 
 
 @dataclass
@@ -316,6 +320,60 @@ class AmbitUSB:
         # Commit: data_tail_len tells the device the write is complete
         tail = struct.pack("<II", addr, len(data))
         self.send_command(CMD_DATA_TAIL, tail)
+
+    def gps_orbit_header_read(self) -> bytes:
+        """Read the current 8-byte assisted GPS orbit header from the watch."""
+        self._drain_stale_packets()
+        _, sr, data = self.send_command(CMD_GPS_ORBIT_HEAD, b"")
+        if sr != 10 or len(data) < 9:
+            raise RuntimeError(f"GPS orbit header read failed: sr={sr}, data={len(data)}B")
+        return data[1:9]
+
+    def gps_orbit_write(self, data: bytes, force: bool = False) -> dict:
+        """Write assisted GPS orbit data to Ambit PMEM if it is newer."""
+        from ambit_gpx.gps_orbit import header_from_orbit_data
+
+        expected_header = header_from_orbit_data(data)
+        self._drain_stale_packets()
+        _, sr, _ = self.send_command(CMD_WRITE_START)
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"GPS orbit write start failed: sr={sr}")
+
+        current_header = self.gps_orbit_header_read()
+        if current_header == expected_header and not force:
+            return {"status": "up_to_date", "bytes": len(data), "header": current_header.hex()}
+
+        length_header = struct.pack("<I", len(data))
+        offset = 0
+        address = GPS_ORBIT_START
+
+        first_data_len = min(len(data), GPS_ORBIT_CHUNK_SIZE - len(length_header))
+        first_chunk = length_header + data[:first_data_len]
+        last_chunk_len = len(first_chunk)
+        self._gps_orbit_write_chunk(address, first_chunk)
+        offset += first_data_len
+        address += GPS_ORBIT_CHUNK_SIZE
+
+        while offset < len(data):
+            chunk = data[offset:offset + GPS_ORBIT_CHUNK_SIZE]
+            last_chunk_len = len(chunk)
+            self._gps_orbit_write_chunk(address, chunk)
+            offset += len(chunk)
+            address += len(chunk)
+
+        digest = hashlib.sha256(length_header + data).hexdigest().upper().encode("ascii")
+        tail = struct.pack("<II", GPS_ORBIT_START, last_chunk_len) + digest
+        _, sr, _ = self.send_command(CMD_DATA_TAIL, tail)
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"GPS orbit finalize failed: sr={sr}")
+
+        return {"status": "updated", "bytes": len(data), "header": expected_header.hex()}
+
+    def _gps_orbit_write_chunk(self, address: int, chunk: bytes) -> None:
+        payload = struct.pack("<II", address, len(chunk)) + chunk
+        _, sr, _ = self.send_command(CMD_DATA_WRITE, payload)
+        if sr is not None and sr != 10:
+            raise RuntimeError(f"GPS orbit write failed at 0x{address:08x}: sr={sr}")
 
     def waypoint_count(self) -> int:
         """Get the number of user waypoints (POIs) stored on the watch."""

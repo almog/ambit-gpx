@@ -33,6 +33,8 @@ initial_prompt
 problem.md
 TODO.md
 review
+design.md
+poi_plan.md
 routes_dump.bin
 waypoints_dump.bin
 usb_intercept.c
@@ -40,3 +42,4 @@ usb_intercept.dylib
 
 # USB capture traces (may contain personal GPS data, stay local)
 traces/
+capture_sds.sh
