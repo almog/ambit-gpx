@@ -131,6 +131,22 @@ def test_packet_checksum_reference():
     assert usb.crc16_ccitt_false(b"123456789") == 0x29B1
 
 
+def test_idempotent_read_can_recover_a_missing_frame_but_writes_never_retry():
+    u = fake_usb()
+    u.send_command.side_effect = [
+        RuntimeError("Missing frame"), (usb.CMD_WAYPOINT_COUNT, 10, bytes(4)),
+    ]
+    assert u.waypoint_count() == 0
+    assert u.send_command.call_count == 2
+    with pytest.raises(ValueError, match="cannot be retried"):
+        u._read_command(usb.CMD_DATA_WRITE)
+    u.send_command.reset_mock()
+    u.send_command.side_effect = RuntimeError("lost reply")
+    with pytest.raises(RuntimeError, match="lost reply"):
+        u.nav_memory_delete()
+    u.send_command.assert_called_once()
+
+
 def test_failed_poi_initialization_prevents_delete():
     u = fake_usb()
     with pytest.raises(RuntimeError, match="count"):

@@ -168,7 +168,7 @@ class AmbitUSB:
             self._dev.set_nonblocking(0)
             self._seq = 0
             # Legacy device_info enables the flash commands.
-            _, sr, data = self.send_command(
+            _, sr, data = self._read_command(
                 CMD_DEVICE_INFO, b"\x02\x48\x03\x00", send_recv=1, fmt=0,
             )
             if sr != 2 or len(data) < 36:
@@ -233,6 +233,20 @@ class AmbitUSB:
                 raise RuntimeError("USB payload length mismatch")
             return echo, sr, bytes(payload)
         raise RuntimeError(f"No matching USB response for 0x{cmd:04x}")
+
+    def _read_command(self, cmd: int, data: bytes = b"", **kwargs) -> tuple[int, int, bytes]:
+        """A lost HID frame is recoverable only for idempotent reads."""
+        if cmd not in (CMD_DEVICE_INFO, CMD_MEMORY_MAP, CMD_GPS_ORBIT_HEAD,
+                       CMD_WAYPOINT_COUNT, CMD_POI_READ):
+            raise ValueError("Command cannot be retried")
+        for attempt in range(3):
+            try:
+                return self.send_command(cmd, data, **kwargs)
+            except RuntimeError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
+                self._drain_stale_packets()
 
     def _ack(self, cmd: int, data: bytes = b"") -> bytes:
         echo, sr, response = self.send_command(cmd, data)
@@ -302,7 +316,7 @@ class AmbitUSB:
     def gps_orbit_header_read(self) -> bytes:
         """Read the current 8-byte assisted GPS orbit header from the watch."""
         self._drain_stale_packets()
-        _, sr, data = self.send_command(CMD_GPS_ORBIT_HEAD, b"")
+        _, sr, data = self._read_command(CMD_GPS_ORBIT_HEAD)
         if sr != 10 or len(data) < 9:
             raise RuntimeError(f"GPS orbit header read failed: sr={sr}, data={len(data)}B")
         return data[1:9]
@@ -357,7 +371,7 @@ class AmbitUSB:
     def waypoint_count(self) -> int:
         """Get the number of user waypoints (POIs) stored on the watch."""
         self._drain_stale_packets()
-        _, sr, data = self.send_command(CMD_WAYPOINT_COUNT, b"")
+        _, sr, data = self._read_command(CMD_WAYPOINT_COUNT)
         if sr != 10 or len(data) < 2:
             raise RuntimeError(f"waypoint_count failed: sr={sr}, data={len(data)}B")
         return struct.unpack_from("<H", data, 0)[0]
@@ -387,7 +401,7 @@ class AmbitUSB:
 
     def get_memory_map(self) -> dict[str, MemArea]:
         """Read flash memory map via 0x0B21. Returns {name: MemArea}."""
-        _, sr, data = self.send_command(CMD_MEMORY_MAP, b'\x00\x00\x00\x00')
+        _, sr, data = self._read_command(CMD_MEMORY_MAP, bytes(4))
         if sr != 10 or not data:
             raise RuntimeError(f"Memory map read failed: sr={sr}")
 
@@ -438,7 +452,7 @@ class AmbitUSB:
                     raise
         self._dev.set_nonblocking(0)
         self._seq = 0
-        _, sr, _ = self.send_command(
+        _, sr, _ = self._read_command(
             CMD_DEVICE_INFO,
             data=bytes([0x02, 0x48, 0x03, 0x00]),
             send_recv=1, fmt=0,
@@ -464,7 +478,7 @@ class AmbitUSB:
         from ambit_gpx.poi_format import decode_poi_payload
         self._nav_session()
         count = self.waypoint_count()
-        _, sr, data = self.send_command(CMD_POI_READ, bytes(4))
+        _, sr, data = self._read_command(CMD_POI_READ, bytes(4))
         if sr == 258 and count == 0:
             return []
         if sr != 10:
