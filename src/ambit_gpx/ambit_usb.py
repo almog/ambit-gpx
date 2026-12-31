@@ -473,10 +473,11 @@ class AmbitUSB:
         accepted (sr=10) but silently not committed.
         """
         from ambit_gpx.poi_format import encode_poi_payload, encode_finalize_payload
+        records = [encode_poi_payload([poi]) for poi in pois]
         self.poi_read()  # required read-init
         self.nav_memory_delete()
-        for poi in pois:
-            self._ack(CMD_POI_WRITE, encode_poi_payload([poi]))
+        for payload in records:
+            self._ack(CMD_POI_WRITE, payload)
         self._ack(CMD_POI_FINALIZE, encode_finalize_payload(len(pois)))
         self._hid_reconnect()
         if len(self.poi_read()) != len(pois):

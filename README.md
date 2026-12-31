@@ -54,7 +54,7 @@ Plug the watch in via USB.
 $ uv run ambit-gpx list
 ID     Points   Name
 ----------------------------------------
-1      334      Mont Blanc Circuit
+1      334      Mont Blanc
 2      847      Tour du Queyras
 3      3        Test
 ```
@@ -69,7 +69,7 @@ Done. 'GR20 South' uploaded as route 4.
 $ uv run ambit-gpx list
 ID     Points   Name
 ----------------------------------------
-1      334      Mont Blanc Circuit
+1      334      Mont Blanc
 2      847      Tour du Queyras
 3      3        Test
 4      612      GR20 South
@@ -82,7 +82,7 @@ $ uv run ambit-gpx export 4 gr20.gpx
 Saved 'GR20 South' → gr20.gpx (612 points)
 
 $ uv run ambit-gpx export --all --dir ~/routes/backup
-Saved 'Mont Blanc Circuit' → ~/routes/backup/Mont Blanc Circuit.gpx (334 points)
+Saved 'Mont Blanc' → ~/routes/backup/Mont Blanc.gpx (334 points)
 ...
 ```
 
@@ -143,10 +143,12 @@ Shows all routes stored on the watch, including their names and point counts.
 
 ```bash
 uv run ambit-gpx import <file.gpx>
-uv run ambit-gpx import <file.gpx> --name "Custom Name"   # override name (max 50 chars)
+uv run ambit-gpx import <file.gpx> --name "Custom Name"   # override name
 ```
 
 - Watch limit: 50 routes, 1000 points per route.
+- Route names: up to 15 UTF-8 bytes over USB, 50 characters over SDS.
+- USB waypoint names must be 1 to 15 printable ASCII characters.
 - Files with more than 1000 points are simplified automatically.
 
 ### `export`

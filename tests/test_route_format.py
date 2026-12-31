@@ -71,10 +71,15 @@ class TestNameEncoding:
         assert result[4] == 0
 
     def test_encode_max_length(self):
-        result = _encode_name("A" * 20, 16)
+        result = _encode_name("A" * 15, 16)
         assert len(result) == 16
         assert result[:15] == b"A" * 15
         assert result[15] == 0
+
+    @pytest.mark.parametrize("name", ["A" * 16, "a" * 14 + "\u00e9"])
+    def test_no_lossy_name_truncation(self, name):
+        with pytest.raises(ValueError, match="UTF-8"):
+            _encode_name(name)
 
     def test_decode_name(self):
         data = b"Hello\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"

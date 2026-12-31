@@ -105,6 +105,8 @@ class SDSBackend:
         ]
 
     def put_route(self, name: str, points: list[RoutePoint]) -> int:
+        if len(name) > 50:
+            raise RuntimeError("SDS route names must fit in 50 characters. Use --name.")
         existing_ids = set(
             (self._client.get_route_list(self._serial).get("Body") or {})
             .get("Content", {}).get("ids") or []

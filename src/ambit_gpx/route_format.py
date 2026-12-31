@@ -33,7 +33,7 @@ from ambit_gpx.ambit_usb import crc16_ccitt_false
 COORD_SCALE = 10_000_000          # lat/lon stored as int32 × 1e-7 in route info
 METERS_PER_DEGREE = 111_120       # metres per degree of latitude (openambit)
 RELDIST_SCALE = 65_535            # RelativeDistance 0.0–1.0 → u16 0–65535
-ROUTE_NAME_LEN = 16               # null-terminated, max 15 chars
+ROUTE_NAME_LEN = 16               # null-terminated, max 15 UTF-8 bytes
 ROUTE_INFO_HEAD_SIZE = 32
 ROUTE_INFO_SIZE = 52
 ROUTE_POINT_SIZE = 12
@@ -109,7 +109,9 @@ def _decode_coord(raw: int) -> float:
 
 def _encode_name(name: str, length: int = ROUTE_NAME_LEN) -> bytes:
     """Encode a name as null-terminated fixed-length bytes."""
-    encoded = name.encode('utf-8', errors='replace')[:length - 1]
+    encoded = name.encode('utf-8')
+    if len(encoded) >= length or b"\x00" in encoded:
+        raise ValueError(f"USB route names must fit in {length - 1} UTF-8 bytes. Use --name.")
     return encoded + b'\x00' * (length - len(encoded))
 
 
@@ -118,7 +120,7 @@ def _decode_name(data: bytes) -> str:
     null = data.find(b'\x00')
     if null >= 0:
         data = data[:null]
-    return data.decode('utf-8', errors='replace')
+    return data.decode('utf-8')
 
 
 def _abs_to_rel(lat: float, lon: float, mid_lat: float, mid_lon: float) -> tuple[int, int]:

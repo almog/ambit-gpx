@@ -63,7 +63,9 @@ _MIN_NAME_LEN = 12   # watch requires ≥12-char name field (63-byte minimum pay
 
 def _encode_poi_record(poi: Poi, flags: int = 1) -> bytes:
     """Encode one variable-length POI record (no outer index/count)."""
-    name_bytes = poi.name.encode("ascii", errors="replace")[:15]
+    if not poi.name.isascii() or not poi.name.isprintable() or not 1 <= len(poi.name) <= 15:
+        raise RuntimeError("USB waypoint names require 1 to 15 printable ASCII characters")
+    name_bytes = poi.name.encode("ascii")
     if len(name_bytes) < _MIN_NAME_LEN:
         name_bytes = name_bytes.ljust(_MIN_NAME_LEN)  # pad with spaces to meet min
     ts = (poi.timestamp[:19] if poi.timestamp else _utc_timestamp()).encode("ascii")

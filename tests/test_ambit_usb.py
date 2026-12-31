@@ -115,3 +115,11 @@ def test_poi_finalize_rejection_is_an_error():
     u.send_command.side_effect = lambda cmd, *args: (cmd, 258 if cmd == usb.CMD_POI_FINALIZE else 10, b"")
     with pytest.raises(RuntimeError, match="1201"):
         u.poi_write([Poi("One", 1, 1)])
+
+
+@pytest.mark.parametrize("name", ["x" * 16, "caf\u00e9", "a\0b"])
+def test_reject_lossy_poi_names_before_delete(name):
+    u = fake_usb()
+    with pytest.raises(RuntimeError, match="ASCII"):
+        u.poi_write([Poi("Valid", 1, 2), Poi(name, 2, 3)])
+    u.send_command.assert_not_called()
