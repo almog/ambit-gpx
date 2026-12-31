@@ -8,9 +8,10 @@ SDS route point format (what SDSApplicationServer expects):
 
 GPX input accepts both <trk>/<trkpt> (tracks) and <rte>/<rtept> (routes).
 When point count exceeds max_points, Ramer-Douglas-Peucker simplification
-is applied via gpxpy.
+is applied with a fixed point budget.
 """
 
+import heapq
 import math
 import time
 from datetime import datetime, timezone
@@ -85,6 +86,10 @@ def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[s
     # Simplify if needed
     if original_count > MAX_POINTS:
         raw_points = _simplify(raw_points, MAX_POINTS)
+    if not 2 <= len(raw_points) <= MAX_POINTS or not any(
+        _haversine_m(*raw_points[0][:2], *p[:2]) >= 1 for p in raw_points[1:]
+    ):
+        raise ValueError("Route needs at least two distinct points at watch resolution")
 
     return name or "Unnamed", _build_route_points(raw_points), original_count
 
@@ -95,24 +100,40 @@ def _stem(path: str) -> str:
 
 
 def _simplify(points: list, target: int) -> list:
-    """
-    Ramer-Douglas-Peucker simplification via gpxpy.
-    Converts to gpxpy segment, simplifies, converts back.
-    """
-    seg = gpxpy.gpx.GPXTrackSegment()
-    for lat, lon, ele in points:
-        seg.points.append(gpxpy.gpx.GPXTrackPoint(lat, lon, elevation=ele))
-    seg.simplify(max_distance=None)  # auto epsilon
-    # If still too many, increase epsilon iteratively
-    epsilon = 5.0  # metres
-    while len(seg.points) > target and epsilon < 10_000:
-        seg2 = gpxpy.gpx.GPXTrackSegment()
-        for lat, lon, ele in points:
-            seg2.points.append(gpxpy.gpx.GPXTrackPoint(lat, lon, elevation=ele))
-        seg2.simplify(max_distance=epsilon)
-        seg = seg2
-        epsilon *= 2
-    return [(p.latitude, p.longitude, p.elevation) for p in seg.points]
+    """Iterative Douglas-Peucker: split the worst remaining segment first."""
+    if target < 2:
+        raise ValueError("Need at least two points")
+    if len(points) <= target:
+        return points
+    lat0, lon0, _ = points[0]
+    x_scale = 111120 * math.cos(math.radians(lat0))
+    xy = [((lon - lon0) * x_scale, (lat - lat0) * 111120) for lat, lon, _ in points]
+    pending = []
+
+    def consider(start, end):
+        x, y = xy[start]
+        dx, dy = xy[end][0] - x, xy[end][1] - y
+        length_sq = dx * dx + dy * dy
+        worst = 0.5 ** 2  # sub-metre detail is below the USB coordinate resolution
+        split = None
+        for i in range(start + 1, end):
+            px, py = xy[i][0] - x, xy[i][1] - y
+            # Clamp to the finite segment: collinear backtracking matters.
+            t = min(1, max(0, (px * dx + py * dy) / length_sq)) if length_sq else 0
+            error = (px - t * dx) ** 2 + (py - t * dy) ** 2
+            if error > worst:
+                worst, split = error, i
+        if split is not None:
+            heapq.heappush(pending, (-worst, start, split, end))
+
+    keep = [0, len(points) - 1]
+    consider(*keep)
+    while pending and len(keep) < target:
+        _, start, split, end = heapq.heappop(pending)
+        keep.append(split)
+        consider(start, split)
+        consider(split, end)
+    return [points[i] for i in sorted(keep)]
 
 
 def _build_route_points(raw: list) -> list[dict]:

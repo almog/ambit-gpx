@@ -12,6 +12,7 @@ import pytest
 
 from ambit_gpx.gpx_convert import (
     MAX_POINTS,
+    _simplify,
     _build_route_points,
     _calc_ascent,
     _haversine_m,
@@ -277,6 +278,28 @@ class TestBuildSdsPayload:
 # ---------------------------------------------------------------------------
 
 class TestGpxToRoutePoints:
+    @pytest.mark.parametrize("return_steps", [600, 480])
+    def test_out_and_back_keeps_turnaround(self, tmp_path, return_steps):
+        path = tmp_path / "turn.gpx"
+        steps = list(range(601)) + list(range(599, 599 - return_steps, -1))
+        raw = [(35 + i * 0.00005, 32, 0) for i in steps]
+        path.write_text(make_gpx(tracks=raw))
+        _, points, _ = gpx_to_route_points(str(path))
+        assert [p["Latitude"] for p in points] == [raw[0][0], raw[600][0], raw[-1][0]]
+        assert build_sds_payload("turn", points)["Header"]["Distance"] > 6000
+
+    def test_switchbacks_stay_within_budget_without_recursion(self):
+        raw = [(32 + i * 0.0001, 32 + (i % 2) * 0.001, 0) for i in range(1500)]
+        result = _simplify(raw, MAX_POINTS)
+        assert len(result) == MAX_POINTS
+        assert result[0] == raw[0] and result[-1] == raw[-1]
+
+    def test_reject_degenerate_route(self, tmp_path):
+        path = tmp_path / "empty.gpx"
+        path.write_text(make_gpx(tracks=[(1, 2, 0)] * 1201))
+        with pytest.raises(ValueError, match="distinct points"):
+            gpx_to_route_points(str(path))
+
     def test_disconnected_segments_do_not_become_a_navigation_leg(self, tmp_path):
         path = tmp_path / "gap.gpx"
         path.write_text(make_gpx(tracks=TWO_POINTS).replace(
