@@ -238,20 +238,24 @@ def _export_one(backend, route_id: int, name: str, output=None, out_dir="."):
     suffix = 0
     while True:
         try:
-            f = open(output, "x", encoding="utf-8")
+            _write_export(output, gpx_str)
             break
         except FileExistsError:
             if not generated:
                 raise
             suffix += 1
             output = os.path.join(out_dir, f"{safe_name}_{route_id}_{suffix}.gpx")
+    click.echo(f"Saved '{name}' -> {output} ({len(points)} points)")
+
+
+def _write_export(output, data: str) -> None:
+    f = open(output, "x", encoding="utf-8")
     try:
         with f:
-            f.write(gpx_str)
+            f.write(data)
     except OSError:
         os.unlink(output)
         raise
-    click.echo(f"Saved '{name}' -> {output} ({len(points)} points)")
 
 
 # ---------------------------------------------------------------------------
@@ -308,9 +312,14 @@ def cmd_waypoints(ctx, output):
     """
     from ambit_gpx.gpx_convert import waypoints_to_gpx
 
+    if os.path.lexists(output):
+        raise click.ClickException(f"{output} already exists. Choose another output filename.")
+
     backend = _get_backend(ctx)
     try:
         waypoints = backend.get_waypoints()
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
     finally:
         backend.close()
 
@@ -319,8 +328,10 @@ def cmd_waypoints(ctx, output):
         return
 
     gpx = waypoints_to_gpx(waypoints)
-    with open(output, "w", encoding="utf-8") as f:
-        f.write(gpx.to_xml())
+    try:
+        _write_export(output, gpx.to_xml())
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
 
     click.echo(f"Exported {len(gpx.waypoints)} waypoints -> {output}")
 

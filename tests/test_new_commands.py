@@ -176,6 +176,34 @@ class TestSimplify:
 # ---------------------------------------------------------------------------
 
 class TestWaypoints:
+    @pytest.mark.parametrize("output", [[], ["backup.gpx"]])
+    @pytest.mark.parametrize("waypoints", [[], [{"Latitude": 1, "Longitude": 2}]])
+    def test_refuses_existing_backup_even_when_watch_is_empty(self, runner, output, waypoints):
+        from pathlib import Path
+
+        with runner.isolated_filesystem():
+            path = Path(output[0] if output else "waypoints.gpx")
+            path.write_bytes(b"original")
+            with patch("ambit_gpx.cli._get_backend", return_value=_make_mock_backend(waypoints)):
+                result = runner.invoke(cli, ["waypoints", *output])
+            assert result.exit_code != 0
+            assert "already exists" in result.output
+            assert path.read_bytes() == b"original"
+
+    def test_concurrent_export_cannot_overwrite_new_file(self, runner, tmp_path):
+        out = tmp_path / "backup.gpx"
+        backend = _make_mock_backend()
+
+        def read():
+            out.write_bytes(b"other export")
+            return [{"Latitude": 1, "Longitude": 2}]
+
+        backend.get_waypoints.side_effect = read
+        with patch("ambit_gpx.cli._get_backend", return_value=backend):
+            result = runner.invoke(cli, ["waypoints", str(out)])
+        assert result.exit_code != 0
+        assert out.read_bytes() == b"other export"
+
     def test_exports_waypoints_to_file(self, runner, tmp_path):
         wps = [
             {"Latitude": 48.8566, "Longitude": 2.3522, "Altitude": 35.0, "Name": "Paris"},

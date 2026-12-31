@@ -197,6 +197,8 @@ uv run ambit-gpx waypoints my_pois.gpx        # custom filename
 ```
 
 Exports all waypoints (POIs) stored on the watch to a GPX file.
+Choose an unused filename. The command refuses to overwrite an existing
+file, including the default `waypoints.gpx`. An empty watch creates no file.
 
 ### `import-waypoints`
 
