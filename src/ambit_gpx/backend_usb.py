@@ -36,25 +36,27 @@ def _haversine_m(lat1, lon1, lat2, lon2):
 class USBBackend:
     """AmbitBackend implementation using direct USB HID."""
 
-    def __init__(self, kill_sds: bool = True, restart_sds: bool = True):
+    def __init__(self):
         self._usb = AmbitUSB()
-        self._kill_sds = kill_sds
-        self._restart_sds = restart_sds
         self._info: USBDeviceInfo | None = None
         self._routes_addr: int | None = None
         self._routes_size: int | None = None
 
     def connect(self) -> None:
-        self._info = self._usb.connect(kill_sds=self._kill_sds)
-        # Read memory map to find Routes flash address
-        mem = self._usb.get_memory_map()
+        self._info = self._usb.connect()
+        try:
+            mem = self._usb.get_memory_map()
+        except BaseException:
+            self.close()
+            raise
         routes_area = mem.get("Routes")
         if routes_area:
             self._routes_addr = routes_area.addr
             self._routes_size = routes_area.size
 
     def close(self) -> None:
-        self._usb.close(restart_sds=self._restart_sds)
+        self._usb.close()
+        self._info = self._routes_addr = self._routes_size = None
 
     def get_device_info(self) -> DeviceInfo:
         if not self._info:

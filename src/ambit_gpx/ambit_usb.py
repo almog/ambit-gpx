@@ -13,11 +13,9 @@ Derived from proven POC 4/5 code.
 
 from __future__ import annotations
 
-import struct
-import subprocess
-import sys
-import time
 import hashlib
+import struct
+import time
 from dataclasses import dataclass
 
 import hid
@@ -153,11 +151,8 @@ class AmbitUSB:
         self._dev: hid.device | None = None
         self._seq: int = 0
 
-    def connect(self, vid: int = VID, pid: int = PID, kill_sds: bool = True) -> DeviceInfo:
-        """Open HID device with legacy mode init. Returns device info."""
-        if kill_sds:
-            self._kill_sds()
-
+    def connect(self, vid: int = VID, pid: int = PID) -> DeviceInfo:
+        """Open HID without changing which other applications are running."""
         self._dev = hid.device()
         try:
             self._dev.open(vid, pid)
@@ -165,29 +160,26 @@ class AmbitUSB:
             self._dev = None
             raise RuntimeError(
                 f"Could not open the watch over USB ({e}). Check the connection and "
-                "USB permissions. Quit Moveslink2 or any other app using the watch and retry."
+                "USB permissions. Quit Moveslink2, SuuntoLink or other apps using the watch and retry."
             ) from e
-        self._dev.set_nonblocking(0)
-        self._seq = 0
+        try:
+            self._dev.set_nonblocking(0)
+            self._seq = 0
+            # Legacy device_info enables the flash commands.
+            _, sr, data = self.send_command(
+                CMD_DEVICE_INFO, b"\x02\x48\x03\x00", send_recv=1, fmt=0,
+            )
+            if sr != 2 or len(data) < 36:
+                raise RuntimeError(f"Legacy init failed: sr={sr}, data={len(data)}B")
+            return self._parse_device_info(data)
+        except BaseException:
+            self.close()
+            raise
 
-        # Legacy mode device_info — REQUIRED to enable 0x0B commands
-        _, sr, data = self.send_command(
-            CMD_DEVICE_INFO,
-            data=bytes([0x02, 0x48, 0x03, 0x00]),
-            send_recv=1, fmt=0,
-        )
-        if sr != 2:
-            raise RuntimeError(f"Legacy init failed: sr={sr} (expected 2)")
-
-        return self._parse_device_info(data)
-
-    def close(self, restart_sds: bool = True) -> None:
-        """Close HID device."""
-        if self._dev:
+    def close(self) -> None:
+        if self._dev is not None:
             self._dev.close()
             self._dev = None
-        if restart_sds:
-            self._restart_sds()
 
     def send_command(self, cmd: int, data: bytes = b"",
                      send_recv: int = 5, fmt: int = 9,
@@ -560,23 +552,3 @@ class AmbitUSB:
         if len(data) >= 36:
             fw = (data[32], data[33], data[34])
         return DeviceInfo(model=model, serial=serial, firmware=fw)
-
-    @staticmethod
-    def _kill_sds():
-        result = subprocess.run(["pgrep", "-f", "SDSApplicationServer"], capture_output=True)
-        if result.returncode == 0:
-            pids = result.stdout.decode().strip().split()
-            subprocess.run(["kill", "-9"] + pids)
-            time.sleep(0.5)
-
-    @staticmethod
-    def _restart_sds():
-        sds_path = "/Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer"
-        try:
-            subprocess.Popen(
-                [sds_path, "9701"],
-                cwd="/Applications/Suuntolink.app/Contents/Resources/app",
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError:
-            pass  # Suuntolink not installed, that's fine

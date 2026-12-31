@@ -290,8 +290,7 @@ class TestDelete:
 class TestSyncGps:
     def test_usb_open_failure_reports_error_before_download(self, runner):
         pytest.importorskip("hid")
-        with patch("ambit_gpx.ambit_usb.AmbitUSB._kill_sds"), \
-             patch("ambit_gpx.ambit_usb.hid.device") as device, \
+        with patch("ambit_gpx.ambit_usb.hid.device") as device, \
              patch("ambit_gpx.gps_orbit.load_gps_orbit_data") as download:
             device.return_value.open.side_effect = OSError("open failed")
             result = runner.invoke(cli, ["--backend", "usb", "sync-gps"])

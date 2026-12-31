@@ -36,7 +36,7 @@ def backend(request):
     """Connect to a real watch via the specified backend."""
     if request.param == "usb":
         from ambit_gpx.backend_usb import USBBackend
-        b = USBBackend(kill_sds=True, restart_sds=False)
+        b = USBBackend()
     else:
         from ambit_gpx.backend_sds import SDSBackend
         b = SDSBackend()

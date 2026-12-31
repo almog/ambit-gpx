@@ -46,7 +46,9 @@ After installing with pipx or uv tool, `ambit-gpx` is available system-wide. Rep
 
 Plug the watch in via USB.
 
-> **macOS note:** if Suuntolink is installed, its `SDSApplicationServer` background process holds the USB device and must be stopped first. The tool handles this automatically when using the default USB backend.
+> **macOS note:** Quit Moveslink2 and SuuntoLink before using direct USB.
+> The USB backend never stops or launches other apps. If SuuntoLink already
+> has the watch open, you can also use the SDS backend.
 
 ```
 $ uv run ambit-gpx list
