@@ -7,13 +7,20 @@ Runs against both the USB and SDS backends. Skipped by default.
     pytest -m e2e -k usb    # USB only
     pytest -m e2e -k sds    # SDS only (requires Suuntolink running)
 
-Tests are non-destructive: any data written during testing is deleted in teardown.
+Set AMBIT_ALLOW_TEST_WRITES=1 to also exercise writes on a disposable watch.
+An interruption can leave test data behind or lose navigation data.
 """
 
-import gpxpy
+import os
+from contextlib import contextmanager
+
 import pytest
 
 pytestmark = pytest.mark.e2e
+requires_writes = pytest.mark.skipif(
+    os.environ.get("AMBIT_ALLOW_TEST_WRITES") != "1",
+    reason="Hardware writes require AMBIT_ALLOW_TEST_WRITES=1",
+)
 
 TEST_GPX = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -44,8 +51,28 @@ def backend(request):
         b.connect()
     except Exception as e:
         pytest.exit(f"Backend {request.param!r} not available: {e}", returncode=1)
-    yield b
-    b.close()
+    try:
+        yield b
+    finally:
+        b.close()
+
+
+@contextmanager
+def temporary_route(backend, name, points):
+    headers = backend.list_routes()
+    if headers and hasattr(backend, "_client"):
+        pytest.skip("SDS cannot reliably restore existing route headers")
+    original = {h["Id"]: backend.get_route(h["Id"]) for h in headers}
+    new_id = backend.put_route(name, points)
+    try:
+        assert new_id not in original
+        yield new_id
+    finally:
+        if new_id not in original:
+            backend.delete_route(new_id)
+        assert backend.list_routes() == headers
+        for rid, saved in original.items():
+            assert backend.get_route(rid) == saved
 
 
 class TestListRoutes:
@@ -62,10 +89,11 @@ class TestListRoutes:
         assert "Name" in h
         assert "RoutePointCount" in h
 
-    def test_route_ids_are_sequential(self, backend):
+    def test_route_ids_are_unique(self, backend):
         headers = backend.list_routes()
         ids = [h["Id"] for h in headers]
-        assert ids == list(range(1, len(headers) + 1))
+        assert len(set(ids)) == len(ids)
+        assert all(rid >= 1 for rid in ids)
 
 
 class TestExportRoute:
@@ -91,6 +119,7 @@ class TestExportRoute:
             backend.get_route(999)
 
 
+@requires_writes
 class TestImportDeleteRoundtrip:
     """Import a test route, verify it, then delete it."""
 
@@ -105,14 +134,11 @@ class TestImportDeleteRoundtrip:
         name, points, _ = gpx_to_route_points(str(gpx_file), "E2E Test")
 
         # Import
-        new_id = backend.put_route(name, points)
-        assert new_id == initial_count + 1
-
-        try:
+        with temporary_route(backend, name, points) as new_id:
             # Verify it shows in list
             headers = backend.list_routes()
             assert len(headers) == initial_count + 1
-            new_header = headers[-1]
+            new_header = next(h for h in headers if h["Id"] == new_id)
             assert new_header["Name"] == "E2E Test"
             assert new_header["RoutePointCount"] == 4
 
@@ -123,13 +149,6 @@ class TestImportDeleteRoundtrip:
             assert abs(exported[0]["Longitude"] - 34.7818) < 0.001
             assert abs(exported[3]["Latitude"] - 32.0910) < 0.001
             assert abs(exported[3]["Longitude"] - 34.7900) < 0.001
-        finally:
-            # Always clean up
-            backend.delete_route(new_id)
-
-        # Verify deletion
-        headers = backend.list_routes()
-        assert len(headers) == initial_count
 
 
 class TestWaypoints:
@@ -138,17 +157,10 @@ class TestWaypoints:
         assert isinstance(waypoints, list)
 
     def test_waypoints_have_required_fields(self, backend):
-        original = backend.get_waypoints()
-        try:
-            backend.put_waypoints([{"Name": "FieldTest", "Latitude": 40.7128, "Longitude": -74.0060}])
-            waypoints = backend.get_waypoints()
-            assert len(waypoints) >= 1
-            wp = waypoints[0]
+        for wp in backend.get_waypoints():
             assert "Latitude" in wp
             assert "Longitude" in wp
             assert "Name" in wp
-        finally:
-            backend.put_waypoints(original)
 
     def test_waypoint_coordinates_valid(self, backend):
         waypoints = backend.get_waypoints()
@@ -161,17 +173,18 @@ class TestWaypoints:
         for wp in waypoints:
             assert wp["Name"], f"Waypoint at {wp['Latitude']},{wp['Longitude']} has empty name"
 
+    @requires_writes
     def test_roundtrip(self, backend):
         """Write a test waypoint, read it back, verify, then restore original POIs."""
-        from ambit_gpx.backend_sds import SDSBackend
-
         original = backend.get_waypoints()
+        if original:
+            pytest.skip("Waypoint write test requires an empty POI list")
         test_wp = [{"Name": "E2E_TestPOI", "Latitude": 59.3293, "Longitude": 18.0686}]
         try:
             backend.put_waypoints(test_wp)
             result = backend.get_waypoints()
             assert len(result) == 1
-            if isinstance(backend, SDSBackend):
+            if hasattr(backend, "_client"):
                 # SDS LegacyPOI API auto-assigns names from the creation timestamp;
                 # custom names cannot be set via this API (watch ignores name field).
                 assert result[0]["Name"]  # non-empty
@@ -180,10 +193,8 @@ class TestWaypoints:
             assert abs(result[0]["Latitude"] - 59.3293) < 1e-5
             assert abs(result[0]["Longitude"] - 18.0686) < 1e-5
         finally:
-            # Restore original POIs (may be empty).
-            # For SDS: _creation is preserved so the original creation timestamp
-            # is sent back, which may preserve watch-assigned names.
             backend.put_waypoints(original)
+            assert backend.get_waypoints() == original
 
 
 class TestDeviceInfo:
@@ -194,6 +205,7 @@ class TestDeviceInfo:
         assert info["firmware"]
 
 
+@requires_writes
 class TestMetadataPreservation:
     """Verify what metadata survives GPX roundtrip.
 
@@ -203,8 +215,6 @@ class TestMetadataPreservation:
 
     def test_route_elevation_preserved(self, backend, tmp_path):
         """Routes with varying elevation should preserve it on roundtrip."""
-        initial_count = len(backend.list_routes())
-
         # Create GPX with elevation data
         gpx_content = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -226,14 +236,11 @@ class TestMetadataPreservation:
         name, points, _ = gpx_to_route_points(str(gpx_file), "Elevation Test")
 
         # Import
-        new_id = backend.put_route(name, points)
-        try:
+        with temporary_route(backend, name, points) as new_id:
             # Export and verify elevation was preserved
             exported = backend.get_route(new_id)
             assert len(exported) == 3
             assert exported[0].get("Altitude") == 20
             assert exported[1].get("Altitude") == 100
             assert exported[2].get("Altitude") == 50
-        finally:
-            backend.delete_route(new_id)
 

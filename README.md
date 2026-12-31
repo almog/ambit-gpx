@@ -248,6 +248,15 @@ The backend can also be set via the `AMBIT_BACKEND` environment variable.
 
 ---
 
+## Hardware tests
+
+Run `uv run --extra all pytest -m e2e -k usb` for read-only USB tests.
+Use `-k sds` separately for SDS. Tests that modify the watch additionally
+require `AMBIT_ALLOW_TEST_WRITES=1`. Use a disposable watch for these tests:
+a disconnect or failed cleanup can lose navigation data. The waypoint write
+test requires an empty POI list, and SDS route write tests require an empty
+route list.
+
 ## How it works
 
 The tool speaks the Suunto NSP (Native Serial Protocol) directly over USB HID, using the same binary protocol the watch firmware expects. Routes and waypoints are read and written by directly accessing the watch's flash memory areas — no intermediary process needed.
