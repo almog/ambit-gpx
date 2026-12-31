@@ -4,7 +4,9 @@ A CLI tool to manage GPS routes on Suunto Ambit watches, replacing the discontin
 
 Communicates **directly with the watch over USB HID** — no Suuntolink, no cloud, no macOS dependency.
 
-**Supported watches:** Ambit3 (Peak, Sport, Run, Vertical). Developed and tested on the **Ambit3 Peak**; other Ambit3 variants should work but are untested.
+**Supported watch:** Ambit3 Peak. Direct USB uses the Peak's device ID and
+checks its known route and GPS memory layout before writing. Other Ambit3
+variants are unverified.
 
 ---
 
@@ -34,7 +36,7 @@ uv tool install "git+https://github.com/almog/ambit-gpx[usb]"
 
 ```bash
 git clone https://github.com/almog/ambit-gpx
-cd suunto-ambit-import-gpx
+cd ambit-gpx
 uv sync --extra usb
 ```
 
@@ -59,7 +61,7 @@ ID     Points   Name
 3      3        Test
 ```
 
-The route name defaults to the GPX filename stem. Use `--name` to set it explicitly:
+The route name defaults to the track or route name, then the GPX filename stem. Use `--name` to set it explicitly:
 
 ```
 $ uv run ambit-gpx import ~/Downloads/gr20_south.gpx --name "GR20 South"
@@ -150,6 +152,7 @@ uv run ambit-gpx import <file.gpx> --name "Custom Name"   # override name
 - Route names: up to 15 UTF-8 bytes over USB, 50 characters over SDS.
 - USB waypoint names must be 1 to 15 printable ASCII characters.
 - Files with more than 1000 points are simplified automatically.
+- Split tracks containing multiple segments into separate GPX files first.
 
 ### `export`
 
@@ -159,12 +162,18 @@ uv run ambit-gpx export <id> my_trail.gpx           # custom filename
 uv run ambit-gpx export --all --dir ./exports       # all routes to a directory
 ```
 
+Generated filenames get a suffix if already taken. An explicit output path
+must be unused. An incomplete export exits with a nonzero status.
+
 ### `delete`
 
 ```bash
 uv run ambit-gpx delete <id>     # remove one route
 uv run ambit-gpx delete --all    # remove all routes
 ```
+
+Use direct USB for single-route deletion if SDS cannot supply the full
+headers of remaining routes. The tool refuses to guess missing metadata.
 
 ### `simplify`
 
@@ -191,6 +200,13 @@ uv run ambit-gpx import-waypoints <file.gpx>
 ```
 
 Replaces all waypoints on the watch with those from a GPX file. Only `<wpt>` (waypoint) elements are imported; tracks and routes are ignored.
+
+Export and restore with the same backend to preserve the waypoint category.
+GPX files store the category in `<type>` and the creation time in `<time>`.
+Before replacing a nonempty USB waypoint list, the tool saves the originals
+to `~/.ambit-gpx/recovery-*.gpx`. It removes that file after verifying the
+new list. After a failed write, inspect the recovery file and use
+`import-waypoints` to restore it.
 
 **Example: Add a single POI to the watch**
 
@@ -231,11 +247,17 @@ Updates the watch's assisted GPS / SGEE data. This is the same class of GPS orbi
 
 With the default USB backend, the command downloads the current GPS orbit binary and writes it directly to the watch. If the watch already has the same data, it skips the write and reports that GPS data is already up to date.
 
+USB verifies the file format, size and destination before writing and reads
+the data back afterward. `--force` allows an older or identical file but
+does not bypass these checks. SDS reports when it starts an update, not
+when the update finishes.
+
 ---
 
 ## Backends
 
 The default backend is `usb` (direct HID). A legacy `sds` backend is also available for users who prefer routing through Suuntolink's `SDSApplicationServer`.
+Install both dependencies with `uv sync --extra all` when working from source.
 
 ```bash
 uv run ambit-gpx --backend sds list    # use Suuntolink backend
