@@ -95,29 +95,10 @@ def cmd_simplify(gpx_file, output):
     With --output, writes the simplified GPX to a file.
     """
     try:
-        from ambit_gpx.gpx_convert import MAX_POINTS, _simplify, _stem
-        import gpxpy
+        name, points, original = gpx_to_route_points(gpx_file)
+    except Exception as exc:
+        raise click.ClickException(f"Error reading GPX: {exc}") from exc
 
-        with open(gpx_file, "r", encoding="utf-8") as f:
-            gpx = gpxpy.parse(f)
-
-        raw = []
-        if gpx.tracks:
-            for seg in gpx.tracks[0].segments:
-                for pt in seg.points:
-                    raw.append((pt.latitude, pt.longitude, pt.elevation))
-        elif gpx.routes:
-            for pt in gpx.routes[0].points:
-                raw.append((pt.latitude, pt.longitude, pt.elevation))
-        else:
-            click.echo("Error: no tracks or routes found in GPX file.", err=True)
-            sys.exit(1)
-
-    except Exception as e:
-        click.echo(f"Error reading GPX: {e}", err=True)
-        sys.exit(1)
-
-    original = len(raw)
     click.echo(f"Original: {original} points")
 
     if original <= MAX_POINTS:
@@ -132,16 +113,12 @@ def cmd_simplify(gpx_file, output):
             click.echo(f"Written to {output}")
         return
 
-    simplified = _simplify(raw, MAX_POINTS)
-    reduction = round((1 - len(simplified) / original) * 100)
-    click.echo(f"Simplified: {len(simplified)} points ({reduction}% reduction)")
+    reduction = round((1 - len(points) / original) * 100)
+    click.echo(f"Simplified: {len(points)} points ({reduction}% reduction)")
 
     if output:
-        from ambit_gpx.gpx_convert import _build_route_points, route_points_to_gpx
-        pts = _build_route_points(simplified)
-        name = _stem(gpx_file)
-        with open(output, "w", encoding="utf-8") as f:
-            f.write(route_points_to_gpx(name, pts))
+        with click.open_file(output, "w", encoding="utf-8", atomic=True) as f:
+            f.write(route_points_to_gpx(name, points))
         click.echo(f"Written to {output}")
 
 

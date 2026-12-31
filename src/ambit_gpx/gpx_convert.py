@@ -38,7 +38,7 @@ def _haversine_m(lat1, lon1, lat2, lon2):
 # GPX → route points
 # ---------------------------------------------------------------------------
 
-def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[str, list[dict]]:
+def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[str, list[dict], int]:
     """
     Parse a GPX file and return (name, route_points, original_count).
 
@@ -57,7 +57,10 @@ def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[s
         track = gpx.tracks[0]
         if name is None:
             name = track.name or _stem(gpx_path)
-        for seg in track.segments:
+        segments = [seg for seg in track.segments if seg.points]
+        if len(segments) > 1:
+            raise ValueError("Multiple track segments: split them into separate GPX files before import")
+        for seg in segments:
             for pt in seg.points:
                 raw_points.append((pt.latitude, pt.longitude, pt.elevation))
     elif gpx.routes:
@@ -71,6 +74,11 @@ def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[s
 
     if not raw_points:
         raise ValueError("GPX file contains no points")
+    for lat, lon, ele in raw_points:
+        if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("Invalid route coordinates")
+        if ele is not None and not -32768 <= ele <= 32767:
+            raise ValueError("Route elevation outside watch range")
 
     original_count = len(raw_points)
 

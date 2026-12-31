@@ -277,6 +277,14 @@ class TestBuildSdsPayload:
 # ---------------------------------------------------------------------------
 
 class TestGpxToRoutePoints:
+    def test_disconnected_segments_do_not_become_a_navigation_leg(self, tmp_path):
+        path = tmp_path / "gap.gpx"
+        path.write_text(make_gpx(tracks=TWO_POINTS).replace(
+            "</trkpt><trkpt", "</trkpt></trkseg><trkseg><trkpt"
+        ))
+        with pytest.raises(ValueError, match="Multiple track segments"):
+            gpx_to_route_points(str(path))
+
     def test_reads_track(self, tmp_path):
         gpx_file = tmp_path / "track.gpx"
         gpx_file.write_text(make_gpx(tracks=THREE_POINTS, name="My Track"))
