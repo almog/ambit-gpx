@@ -109,55 +109,28 @@ def encode_finalize_payload(total_count: int) -> bytes:
 
 def decode_poi_payload(data: bytes) -> list[Poi]:
     """Parse a 0x0B24 response payload into a list of Poi objects."""
-    if len(data) < 5:
-        return []
+    if len(data) < 5 or data[:4] != bytes(4):
+        raise RuntimeError("Invalid POI response header")
 
-    count = data[4]
     pos = 5
-    pois: list[Poi] = []
-
-    for _ in range(count):
-        if pos >= len(data):
-            break
-
-        _flags = data[pos]
-        pos += 1
-
-        # Skip 10-byte SBEM marker ("SBEM0102U/" or "SBEM0102U)")
-        pos += 10
-
-        # Read name: up to first pair of consecutive null bytes
-        name_start = pos
-        while pos + 1 < len(data):
-            if data[pos] == 0 and data[pos + 1] == 0:
-                break
-            pos += 1
-        name = data[name_start:pos].decode("ascii", errors="replace").rstrip()
-        pos += 2  # consume the two null terminators
-
-        # 19-byte ISO8601 timestamp
-        ts = ""
-        if pos + 19 <= len(data):
-            ts = data[pos:pos + 19].decode("ascii", errors="replace")
-        pos += 19
-
-        # 4 null padding bytes
-        pos += 4
-
-        # u16 NSP type
-        nsp_type = NSP_TYPE_GENERIC
-        if pos + 2 <= len(data):
-            nsp_type = struct.unpack_from("<H", data, pos)[0]
-        pos += 2
-
-        # i32 lat, i32 lon
-        lat = lon = 0.0
-        if pos + 8 <= len(data):
-            lat = struct.unpack_from("<i", data, pos)[0] / COORD_SCALE
-            lon = struct.unpack_from("<i", data, pos + 4)[0] / COORD_SCALE
-        pos += 8
-
-        pois.append(Poi(name=name, latitude=lat, longitude=lon,
-                        nsp_type=nsp_type, timestamp=ts))
-
+    pois = []
+    for _ in range(data[4]):
+        if data[pos + 1:pos + 11] not in (_SBEM_MARKER, b"SBEM0102U)"):
+            raise RuntimeError("Missing POI record marker")
+        pos += 11
+        end = data.find(b"\x00\x00", pos)
+        if end < pos or end - pos > 15 or end + 35 > len(data):
+            raise RuntimeError("Invalid or truncated POI record")
+        try:
+            name = data[pos:end].decode("ascii").rstrip()
+            ts = data[end + 2:end + 21].decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise RuntimeError("Invalid POI name or timestamp") from exc
+        kind, lat, lon = struct.unpack_from("<Hii", data, end + 25)
+        if abs(lat) > 90 * COORD_SCALE or abs(lon) > 180 * COORD_SCALE:
+            raise RuntimeError("Invalid POI coordinates")
+        pois.append(Poi(name, lat / COORD_SCALE, lon / COORD_SCALE, kind, ts))
+        pos = end + 35
+    if pos != len(data):
+        raise RuntimeError("Unexpected trailing POI data")
     return pois

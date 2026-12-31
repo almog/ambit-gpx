@@ -14,6 +14,7 @@ Derived from proven POC 4/5 code.
 from __future__ import annotations
 
 import hashlib
+import math
 import struct
 import time
 from dataclasses import dataclass
@@ -181,69 +182,56 @@ class AmbitUSB:
             self._dev.close()
             self._dev = None
 
+    def _receive_packet(self, deadline: float) -> bytes:
+        remaining = math.ceil(1000 * (deadline - time.monotonic()))
+        if remaining <= 0:
+            raise RuntimeError("USB response timed out")
+        raw = self._dev.read(PKT_SIZE, timeout_ms=remaining)
+        if not raw:
+            raise RuntimeError("USB response timed out")
+        p = bytes(raw)
+        if (len(p) != PKT_SIZE or p[0] != 0x3F or p[2] not in (MP_FIRST, MP_NEXT)
+                or p[3] > 54 or p[1] != 8 + p[3] or (p[2] == MP_FIRST and p[3] < 12)):
+            raise RuntimeError("Invalid USB packet framing")
+        end = 8 + p[3]
+        crc = crc16_ccitt_false(p[2:6])
+        if (crc != struct.unpack_from("<H", p, 6)[0]
+                or crc16_ccitt_false(p[8:end], crc) != struct.unpack_from("<H", p, end)[0]):
+            raise RuntimeError("USB packet checksum mismatch")
+        return p
+
     def send_command(self, cmd: int, data: bytes = b"",
                      send_recv: int = 5, fmt: int = 9,
-                     timeout_ms: int = 5000) -> tuple[int | None, int | None, bytes]:
-        """Send command, receive full multi-packet response. Returns (cmd_echo, sr, payload).
+                     timeout_ms: int = 5000) -> tuple[int, int, bytes]:
+        """Accept only one complete response to this particular request."""
+        seq = self._seq
+        self._seq = (seq + 1) & 0xFFFF
+        for pkt in _build_packets(cmd, data, seq, send_recv, fmt):
+            if self._dev.write(b'\x00' + pkt) < PKT_SIZE:
+                raise RuntimeError(f"Short USB write for 0x{cmd:04x}")
 
-        Stale/async response packets whose cmd_echo doesn't match are discarded
-        so that a delayed watch notification from a previous command can't corrupt
-        the response to this command.
-        """
-        packets = _build_packets(cmd, data, self._seq, send_recv, fmt)
-        for pkt in packets:
-            self._dev.write(b'\x00' + pkt)
-        self._seq += 1
-
-        # Attempt to receive the matching response, discarding stale packets.
-        # The outer loop retries the whole receive when a mismatched first-packet
-        # is detected; the inner loop collects all parts of a single response.
-        max_discards = 8
-        for _ in range(max_discards):
-            parts_expected = 1
-            parts_read = 0
-            cmd_echo = None
-            sr = None
-            payload_len = 0
-            first_chunk = b""
-            continuation_chunks: dict[int, bytes] = {}
-
-            while parts_read < parts_expected:
-                raw = self._dev.read(PKT_SIZE, timeout_ms=timeout_ms)
-                if not raw:
-                    if parts_read == 0:
-                        return None, None, b""
-                    break
-                rpkt = bytes(raw)
-                pkt_type = rpkt[2]
-
-                if pkt_type == MP_FIRST:
-                    parts_expected = struct.unpack_from("<H", rpkt, 4)[0]
-                    cmd_echo = struct.unpack_from(">H", rpkt, 8)[0]
-                    sr = struct.unpack_from("<H", rpkt, 10)[0]
-                    payload_len = struct.unpack_from("<I", rpkt, 16)[0]
-                    chunk_len = rpkt[3] - 12
-                    chunk = min(chunk_len, payload_len)
-                    first_chunk = bytes(rpkt[20:20 + chunk])
-                    parts_read = 1
-                elif pkt_type == MP_NEXT:
-                    part_idx = struct.unpack_from("<H", rpkt, 4)[0]
-                    chunk_len = rpkt[3]
-                    continuation_chunks[part_idx] = bytes(rpkt[8:8 + chunk_len])
-                    parts_read += 1
-
-            # Accept this response only if cmd_echo matches what we sent.
-            # Legacy init (cmd=0) is exempt — it echoes 0x0002 not 0x0000.
-            if cmd == 0x0000 or cmd_echo == cmd:
-                break
-            # Stale response: discard and wait for the next one.
-
-        # Reassemble in correct order
-        all_data = first_chunk
-        for idx in sorted(continuation_chunks.keys()):
-            all_data += continuation_chunks[idx]
-        # Trim to declared payload length
-        return cmd_echo, sr, all_data[:payload_len]
+        deadline = time.monotonic() + timeout_ms / 1000
+        for _ in range(8):
+            p = self._receive_packet(deadline)
+            if p[2] != MP_FIRST:
+                continue  # trailing part of an old response
+            echo = struct.unpack_from(">H", p, 8)[0]
+            sr, _, reply_seq, length = struct.unpack_from("<HHHI", p, 10)
+            if reply_seq != seq or echo != (2 if cmd == CMD_DEVICE_INFO else cmd):
+                continue
+            count = struct.unpack_from("<H", p, 4)[0]
+            if count != 1 + (max(0, length - 42) + 53) // 54:
+                raise RuntimeError("Incorrect USB packet count")
+            payload = bytearray(p[20:8 + p[3]])
+            for index in range(1, count):
+                p = self._receive_packet(deadline)
+                if p[2] != MP_NEXT or struct.unpack_from("<H", p, 4)[0] != index:
+                    raise RuntimeError("Missing or out-of-order USB packet")
+                payload.extend(p[8:8 + p[3]])
+            if len(payload) != length:
+                raise RuntimeError("USB payload length mismatch")
+            return echo, sr, bytes(payload)
+        raise RuntimeError(f"No matching USB response for 0x{cmd:04x}")
 
     def read_flash(self, addr: int, length: int) -> bytes:
         """Read data from flash memory via 0x0B17. Returns raw bytes (no 8-byte echo header)."""
