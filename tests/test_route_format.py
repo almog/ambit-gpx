@@ -412,7 +412,7 @@ class TestUSBBackend:
             "Routes": MagicMock(addr=0x14C080, size=130000),
             "Waypoints": MagicMock(addr=0x5000, size=1024),
         }
-        mock_usb.read_flash.return_value = flash_data
+        mock_usb.read_flash.side_effect = lambda addr, n: flash_data[addr - 0x14C080:addr - 0x14C080 + n]
         return mock_usb
 
     def test_list_routes(self):
@@ -434,6 +434,29 @@ class TestUSBBackend:
         assert headers[0]["RoutePointCount"] == 3
         assert headers[1]["Id"] == 2
         assert headers[1]["Name"] == "Route 2"
+
+    @pytest.mark.parametrize("offset", [0, 4, 8, 12, 32, -4])
+    def test_damaged_table_never_rewritten(self, offset):
+        from ambit_gpx.backend_usb import USBBackend
+        b = USBBackend()
+        b._usb = self._make_mock_usb([])
+        b.connect()
+        raw = bytearray(encode_routes(self._make_test_routes()))
+        raw[offset] ^= 2
+        b._usb.read_flash.side_effect = lambda addr, n: raw[addr - b._routes_addr:addr - b._routes_addr + n]
+        with pytest.raises(RuntimeError, match="Invalid watch route data"):
+            b.put_route("New", [{"Latitude": 1, "Longitude": 2}])
+        b._usb.write_flash.assert_not_called()
+
+    def test_declared_point_count_bounded_before_read(self):
+        from ambit_gpx.backend_usb import USBBackend
+        b = USBBackend()
+        b._usb = self._make_mock_usb(self._make_test_routes())
+        b.connect()
+        b._routes_size = 2633
+        with pytest.raises(RuntimeError, match="mapped area"):
+            b.list_routes()
+        assert b._usb.read_flash.call_count == 1
 
     def test_get_route(self):
         from ambit_gpx.backend_usb import USBBackend

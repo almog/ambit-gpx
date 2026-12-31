@@ -21,6 +21,9 @@ from ambit_gpx.route_format import (
     POINT_TYPE_END,
     POINT_TYPE_REGULAR,
     POINT_TYPE_START,
+    POINTS_START,
+    ROUTE_POINT_SIZE,
+    _decode_route_info_head,
 )
 
 
@@ -75,20 +78,20 @@ class USBBackend:
         """
         if self._routes_addr is None:
             raise RuntimeError("Routes memory area not found in device memory map")
-        from ambit_gpx.route_format import (
-            ROUTE_INFO_HEAD_SIZE, MAX_ROUTE_SLOTS, ROUTE_INFO_SIZE,
-            ROUTE_POINT_SIZE, _decode_route_info_head,
-        )
-        info_area_size = ROUTE_INFO_HEAD_SIZE + MAX_ROUTE_SLOTS * ROUTE_INFO_SIZE
-        info_data = self._usb.read_flash(self._routes_addr, info_area_size)
-        route_count, total_points, _ = _decode_route_info_head(info_data)
-        if route_count == 0:
-            return []
-        point_bytes = total_points * ROUTE_POINT_SIZE
-        point_data = self._usb.read_flash(
-            self._routes_addr + info_area_size, point_bytes
-        )
-        return decode_routes(info_data + point_data)
+        if self._routes_size < POINTS_START:
+            raise RuntimeError("Routes memory area too small")
+        info = self._usb.read_flash(self._routes_addr, POINTS_START)
+        try:
+            count, total, _ = _decode_route_info_head(info)
+            if count == 0:
+                return []
+            size = total * ROUTE_POINT_SIZE
+            if POINTS_START + size > self._routes_size:
+                raise ValueError("Route points exceed the mapped area")
+            points = self._usb.read_flash(self._routes_addr + POINTS_START, size)
+            return decode_routes(info + points)
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid watch route data: {exc}") from exc
 
     def _write_routes_flash(self, routes: list[Route]) -> None:
         """Encode and write all routes to flash.
@@ -97,7 +100,10 @@ class USBBackend:
         """
         if self._routes_addr is None:
             raise RuntimeError("Routes memory area not found in device memory map")
-        data = encode_routes(routes)
+        try:
+            data = encode_routes(routes)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
         if len(data) > self._routes_size:
             raise RuntimeError(
                 f"Route data ({len(data)} bytes) exceeds flash area ({self._routes_size} bytes)"

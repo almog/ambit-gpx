@@ -38,6 +38,8 @@ ROUTE_INFO_HEAD_SIZE = 32
 ROUTE_INFO_SIZE = 52
 ROUTE_POINT_SIZE = 12
 MAX_ROUTE_SLOTS = 50              # pre-allocated route info slots in flash
+POINTS_START = ROUTE_INFO_HEAD_SIZE + MAX_ROUTE_SLOTS * ROUTE_INFO_SIZE
+MAX_TOTAL_POINTS = 10_000
 
 # Header magic (0x340C)
 ROUTE_HEAD_MAGIC = 0x340C
@@ -167,10 +169,18 @@ def _encode_route_info_head(route_count: int, total_points: int, checksum: int) 
 
 def _decode_route_info_head(data: bytes) -> tuple[int, int, int]:
     """Returns (route_count, total_point_count, checksum)."""
+    if len(data) < ROUTE_INFO_HEAD_SIZE:
+        raise ValueError("Data too short for route header")
     vals = struct.unpack_from(_ROUTE_INFO_HEAD_FMT, data, 0)
     route_count = vals[3]     # index 3 = route_count
     total_points = vals[5]    # index 5 = total_routepoint_count
     checksum = vals[6]        # index 6 = checksum
+    if vals[0] != ROUTE_HEAD_MAGIC:
+        raise ValueError("Invalid route header magic")
+    if route_count > MAX_ROUTE_SLOTS or total_points > MAX_TOTAL_POINTS:
+        raise ValueError("Route or point count exceeds capacity")
+    if not route_count and (total_points or checksum not in (0, 0xFFFF)):
+        raise ValueError("Inconsistent empty route table")
     return route_count, total_points, checksum
 
 
@@ -290,6 +300,10 @@ def encode_routes(routes: list[Route]) -> bytes:
         return _encode_route_info_head(0, 0, 0)
 
     total_points = sum(r.point_count for r in routes)
+    if len(routes) > MAX_ROUTE_SLOTS or total_points > MAX_TOTAL_POINTS:
+        raise ValueError("Route or point count exceeds capacity")
+    if any(not 1 <= r.point_count <= 1000 for r in routes):
+        raise ValueError("Expected 1 to 1000 points per route")
 
     # Build route info and point arrays
     info_data = bytearray()
@@ -334,7 +348,7 @@ def decode_routes(data: bytes) -> list[Route]:
 
     # Point data starts after MAX_ROUTE_SLOTS info entries
     info_start = ROUTE_INFO_HEAD_SIZE
-    points_start = ROUTE_INFO_HEAD_SIZE + MAX_ROUTE_SLOTS * ROUTE_INFO_SIZE
+    points_start = POINTS_START
 
     # Validate sizes
     expected_min = points_start + total_points * ROUTE_POINT_SIZE
@@ -344,7 +358,11 @@ def decode_routes(data: bytes) -> list[Route]:
             f"for {route_count} routes and {total_points} points"
         )
 
-    # Parse route infos
+    infos = data[info_start:info_start + route_count * ROUTE_INFO_SIZE]
+    if crc16_ccitt_false(infos + data[points_start:expected_min]) != stored_checksum:
+        raise ValueError("Route checksum mismatch")
+
+    occupied = set()
     routes = []
     for i in range(route_count):
         offset = info_start + i * ROUTE_INFO_SIZE
@@ -352,7 +370,13 @@ def decode_routes(data: bytes) -> list[Route]:
             data[offset:offset + ROUTE_INFO_SIZE]
         )
 
-        # Parse this route's points
+        if not 1 <= pt_count <= 1000 or start_idx + pt_count > total_points:
+            raise ValueError("Invalid route point range")
+        indices = range(start_idx, start_idx + pt_count)
+        if not occupied.isdisjoint(indices):
+            raise ValueError("Overlapping route point ranges")
+        occupied.update(indices)
+
         pts = []
         for j in range(pt_count):
             pt_offset = points_start + (start_idx + j) * ROUTE_POINT_SIZE
@@ -371,6 +395,8 @@ def decode_routes(data: bytes) -> list[Route]:
 
         routes.append(Route(name=name, points=pts, distance_m=float(dist_m)))
 
+    if len(occupied) != total_points:
+        raise ValueError("Route point totals do not match")
     return routes
 
 
