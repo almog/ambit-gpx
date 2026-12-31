@@ -127,6 +127,58 @@ def test_freshness_uses_verified_file_for_zero_header():
     u.send_command.assert_not_called()
 
 
+@pytest.mark.parametrize("fault", [
+    "empty", "oversize", "short prefix", "changed prefix", "truncated",
+    "missing checksum", "checksum", "bad format", "read failure",
+])
+def test_unknown_freshness_never_starts_write(fault):
+    u = gps_usb()
+    u.gps_orbit_header_read.return_value = bytes(8)
+    area = u.get_memory_map.return_value["GpsSGEE"]
+    stored = u.read_flash.return_value
+    prefix = stored[:4]
+    if fault == "empty":
+        prefix = bytes(4)
+    elif fault == "oversize":
+        prefix = struct.pack("<I", area.size)
+    elif fault == "short prefix":
+        prefix = prefix[:3]
+    elif fault == "changed prefix":
+        stored = bytes(4) + stored[4:]
+    elif fault == "truncated":
+        stored = stored[:-1]
+    elif fault == "bad format":
+        stored = prefix + bytes(len(stored) - 4)
+    area.checksum = hashlib.sha256(stored).hexdigest()
+    if fault == "checksum":
+        area.checksum = "0" * 64
+    elif fault == "missing checksum":
+        area.checksum = ""
+    u.read_flash.side_effect = [prefix, RuntimeError("read error") if fault == "read failure" else stored]
+    with pytest.raises(RuntimeError, match="Cannot verify GPS freshness"):
+        u.gps_orbit_write(orbit(14))
+    u.send_command.assert_not_called()
+    if fault in ("empty", "oversize", "short prefix"):
+        u.read_flash.assert_called_once_with(area.addr, 4)
+    u.read_flash.side_effect = None
+    assert u.gps_orbit_write(orbit(), force=True)["status"] == "updated"
+
+
+@pytest.mark.parametrize("day", [14, 16])
+def test_zero_header_compares_verified_dates(day):
+    u = gps_usb()
+    u.gps_orbit_header_read.return_value = bytes(8)
+    stored = struct.pack("<I", len(orbit(day))) + orbit(day)
+    u.get_memory_map.return_value["GpsSGEE"].checksum = hashlib.sha256(stored).hexdigest()
+    u.read_flash.side_effect = [stored[:4], stored, u.read_flash.return_value]
+    if day == 16:
+        with pytest.raises(RuntimeError, match="older"):
+            u.gps_orbit_write(orbit())
+        u.send_command.assert_not_called()
+    else:
+        assert u.gps_orbit_write(orbit())["status"] == "updated"
+
+
 def test_older_gps_requires_explicit_override():
     u = gps_usb()
     u.gps_orbit_header_read.return_value = header_from_orbit_data(orbit(16))

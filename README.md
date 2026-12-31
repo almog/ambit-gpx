@@ -257,8 +257,11 @@ Updates the watch's assisted GPS / SGEE data. This is the same class of GPS orbi
 With the default USB backend, the command downloads the current GPS orbit binary and writes it directly to the watch. If the watch already has the same data, it skips the write and reports that GPS data is already up to date.
 
 USB verifies the file format, size and destination before writing and reads
-the data back afterward. `--force` allows an older or identical file but
-does not bypass these checks. SDS reports when it starts an update, not
+the data back afterward. If the watch returns a blank GPS header, USB checks
+the stored file and its checksum before comparing dates. If freshness cannot
+be verified, the update stops. `--force` skips this freshness check (including
+downgrade protection), but still checks the incoming file, destination and
+readback. SDS reports when it starts an update, not
 when the update finishes.
 
 ---

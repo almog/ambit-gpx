@@ -321,10 +321,26 @@ class AmbitUSB:
             raise RuntimeError(f"GPS orbit header read failed: sr={sr}, data={len(data)}B")
         return data[1:9]
 
+    def _read_stored_orbit(self, area: MemArea) -> bytes:
+        """Read the length-prefixed file covered by the GPS area's checksum."""
+        from ambit_gpx.gps_orbit import GPS_ORBIT_MAX_SIZE, GPS_ORBIT_MIN_SIZE, validate_orbit_data
+
+        prefix = self.read_flash(area.addr, 4)
+        size = int.from_bytes(prefix, "little")
+        if len(prefix) != 4 or not GPS_ORBIT_MIN_SIZE <= size <= min(GPS_ORBIT_MAX_SIZE, area.size - 4):
+            raise RuntimeError("Invalid stored GPS file size")
+        stored = self.read_flash(area.addr, size + 4)
+        if len(stored) != size + 4 or stored[:4] != prefix:
+            raise RuntimeError("Incomplete or changed stored GPS file")
+        if hashlib.sha256(stored).hexdigest() != area.checksum.lower():
+            raise RuntimeError("Stored GPS file checksum mismatch")
+        validate_orbit_data(stored[4:])
+        return stored[4:]
+
     def gps_orbit_write(self, data: bytes, force: bool = False) -> dict:
         """Write only a complete legacy orbit file in the mapped GPS area."""
         from ambit_gpx.gps_orbit import (
-            GPS_ORBIT_MIN_SIZE, header_from_orbit_data, orbit_time, validate_orbit_data,
+            header_from_orbit_data, orbit_time, validate_orbit_data,
         )
 
         validate_orbit_data(data)
@@ -345,15 +361,14 @@ class AmbitUSB:
             if not any(current):
                 # The Peak can return zeros outside a write session even with
                 # a valid file. Only trust a bounded, checksum-verified copy.
-                size = struct.unpack("<I", self.read_flash(area.addr, 4))[0]
-                if GPS_ORBIT_MIN_SIZE <= size <= min(area.size, 140000) - 4:
-                    stored = self.read_flash(area.addr, size + 4)
-                    if hashlib.sha256(stored).hexdigest() == area.checksum.lower():
-                        validate_orbit_data(stored[4:])
-                        current = header_from_orbit_data(stored[4:])
+                try:
+                    current = header_from_orbit_data(self._read_stored_orbit(area))
+                except RuntimeError as exc:
+                    raise RuntimeError(f"Cannot verify GPS freshness: {exc}. "
+                                       "Use --force only with a trusted file.") from exc
             if current == expected_header:
                 return {"status": "up_to_date", "bytes": len(data), "header": current.hex()}
-            if any(current) and orbit_time(expected_header) < orbit_time(current):
+            if orbit_time(expected_header) < orbit_time(current):
                 raise RuntimeError("GPS file is older than the watch data. Use --force to downgrade.")
 
         self._ack(CMD_WRITE_START)
