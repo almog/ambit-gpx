@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from ambit_gpx.sds_client import PORT_RANGE, SDSClient, connect, find_port
+from ambit_gpx.sds_client import PORT_RANGE, REQUEST_TIMEOUT, SDSClient, connect, find_port
 
 
 SERIAL = "ABC123456"
@@ -67,6 +67,21 @@ class TestFindPort:
 # ---------------------------------------------------------------------------
 
 class TestSdsClientSend:
+    def test_events_do_not_extend_deadline(self):
+        ws = make_ws([{"Uri": "event"}, {"Uri": "event"}])
+        client = self._client(ws)
+        with patch("time.monotonic", side_effect=[0, 1, REQUEST_TIMEOUT]):
+            with pytest.raises(RuntimeError, match="timed out"):
+                client.get_devices()
+        ws.recv.assert_called_once()
+        ws.settimeout.assert_called_with(REQUEST_TIMEOUT - 1)
+
+    def test_unresponsive_sds_is_reported(self):
+        ws = make_ws([])
+        ws.recv.side_effect = TimeoutError("timed out")
+        with pytest.raises(RuntimeError, match="SDS request failed"):
+            self._client(ws).get_devices()
+
     def _client(self, ws):
         with patch("websocket.create_connection", return_value=ws):
             return SDSClient(9701)
@@ -220,7 +235,7 @@ class TestConnect:
              patch("websocket.create_connection") as mock_ws:
             client, port = connect(auto_start=False)
         assert port == 9701
-        mock_ws.assert_called_once_with("ws://localhost:9701")
+        mock_ws.assert_called_once_with("ws://localhost:9701", timeout=REQUEST_TIMEOUT)
 
     def test_raises_when_not_running_and_auto_start_false(self):
         with patch("ambit_gpx.sds_client.find_port", return_value=None):

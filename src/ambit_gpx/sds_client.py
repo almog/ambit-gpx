@@ -23,6 +23,7 @@ import time
 import websocket  # websocket-client
 
 PORT_RANGE = range(9701, 9747)
+REQUEST_TIMEOUT = 30
 _SYSTEM_SDS = "/Applications/Suuntolink.app/Contents/Resources/app/SDSApplicationServer"
 _VENDOR_SDS = os.path.join(os.path.dirname(__file__), "..", "..", "vendor", "suuntolink", "SDSApplicationServer")
 
@@ -86,7 +87,10 @@ class SDSClient:
     """Synchronous JSON-over-WebSocket client for SDSApplicationServer."""
 
     def __init__(self, port):
-        self._ws = websocket.create_connection(f"ws://localhost:{port}")
+        try:
+            self._ws = websocket.create_connection(f"ws://localhost:{port}", timeout=REQUEST_TIMEOUT)
+        except (OSError, websocket.WebSocketException) as exc:
+            raise RuntimeError(f"Cannot connect to SDS: {exc}") from exc
         self._req_id = 255  # matches Suuntolink's starting value (0xff)
 
     def _send(self, msg: dict) -> dict:
@@ -96,13 +100,22 @@ class SDSClient:
         """
         self._req_id += 1
         msg["RequestId"] = self._req_id
-        self._ws.send(json.dumps(msg))
-        while True:
-            raw = self._ws.recv()
-            resp = json.loads(raw)
-            if resp.get("RequestId") == self._req_id:
-                return resp
-            # Event frame — ignore and keep waiting
+        deadline = time.monotonic() + REQUEST_TIMEOUT
+        try:
+            self._ws.settimeout(REQUEST_TIMEOUT)
+            self._ws.send(json.dumps(msg))
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("SDS request timed out")
+                self._ws.settimeout(remaining)
+                resp = json.loads(self._ws.recv())
+                if not isinstance(resp, dict):
+                    raise RuntimeError("Invalid SDS response")
+                if resp.get("RequestId") == self._req_id:
+                    return resp
+        except (OSError, websocket.WebSocketException, ValueError) as exc:
+            raise RuntimeError(f"SDS request failed: {exc}") from exc
 
     # ------------------------------------------------------------------
     # Device
