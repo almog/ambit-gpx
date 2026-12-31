@@ -270,14 +270,19 @@ The backend can also be set via the `AMBIT_BACKEND` environment variable.
 
 ---
 
-## Hardware tests
+## Tests
 
-Run `uv run --extra all pytest -m e2e -k usb` for read-only USB tests.
-Use `-k sds` separately for SDS. Tests that modify the watch additionally
-require `AMBIT_ALLOW_TEST_WRITES=1`. Run these only if your routes and POIs
-are backed up or safe to lose. An interruption can prevent cleanup. The waypoint write
-test requires an empty POI list, and SDS route write tests require an empty
-route list.
+```bash
+uv run --extra all pytest                                  # Unit tests, no watch
+uv run --extra all pytest -m e2e -k usb                    # Read-only USB tests
+uv run --extra all pytest -m e2e -k usb --allow-writes     # Include USB write tests
+```
+
+Replace `-k usb` with `-k sds` to test SDS separately. The `--allow-writes`
+option permits writes only for selected tests. It does not select hardware tests
+by itself. Use it only when your routes and POIs are backed up or safe to lose.
+An interruption can prevent cleanup. The waypoint write test requires an empty
+POI list, and SDS route write tests require an empty route list.
 
 ## How it works
 

@@ -7,20 +7,15 @@ Runs against both the USB and SDS backends. Skipped by default.
     pytest -m e2e -k usb    # USB only
     pytest -m e2e -k sds    # SDS only (requires Suuntolink running)
 
-Set AMBIT_ALLOW_TEST_WRITES=1 only if your routes and POIs are backed up
+Add --allow-writes only if your routes and POIs are backed up
 or safe to lose. An interruption can leave test data behind or lose navigation data.
 """
 
-import os
 from contextlib import contextmanager
 
 import pytest
 
 pytestmark = pytest.mark.e2e
-requires_writes = pytest.mark.skipif(
-    os.environ.get("AMBIT_ALLOW_TEST_WRITES") != "1",
-    reason="Hardware writes require AMBIT_ALLOW_TEST_WRITES=1",
-)
 
 TEST_GPX = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -119,7 +114,7 @@ class TestExportRoute:
             backend.get_route(999)
 
 
-@requires_writes
+@pytest.mark.usefixtures("allow_writes")
 class TestImportDeleteRoundtrip:
     """Import a test route, verify it, then delete it."""
 
@@ -173,7 +168,7 @@ class TestWaypoints:
         for wp in waypoints:
             assert wp["Name"], f"Waypoint at {wp['Latitude']},{wp['Longitude']} has empty name"
 
-    @requires_writes
+    @pytest.mark.usefixtures("allow_writes")
     def test_roundtrip(self, backend):
         """Write a test waypoint, read it back, verify, then restore original POIs."""
         original = backend.get_waypoints()
@@ -205,7 +200,7 @@ class TestDeviceInfo:
         assert info["firmware"]
 
 
-@requires_writes
+@pytest.mark.usefixtures("allow_writes")
 class TestMetadataPreservation:
     """Verify what metadata survives GPX roundtrip.
 
