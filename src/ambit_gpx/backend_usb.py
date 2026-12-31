@@ -11,7 +11,7 @@ import math
 
 from ambit_gpx.ambit_usb import AmbitUSB, DeviceInfo as USBDeviceInfo
 from ambit_gpx.backend import DeviceInfo, RouteHeader, RoutePoint
-from ambit_gpx.poi_format import MAX_POIS, NSP_TYPE_GENERIC, Poi
+from ambit_gpx.poi_format import MAX_POIS, Poi, waypoint_type
 from ambit_gpx.route_format import (
     Route,
     RoutePoint as FmtRoutePoint,
@@ -191,7 +191,7 @@ class USBBackend:
                 name=wp["Name"],
                 latitude=wp["Latitude"],
                 longitude=wp["Longitude"],
-                nsp_type=wp.get("Type", NSP_TYPE_GENERIC),
+                nsp_type=waypoint_type(wp, "usb"),
                 timestamp=wp.get("Timestamp", ""),
             )
             for wp in waypoints

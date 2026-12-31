@@ -23,6 +23,7 @@ import click
 
 from ambit_gpx.files import atomic_write
 from ambit_gpx.gpx_convert import MAX_POINTS, gpx_to_route_points, route_points_to_gpx, simplify_gpx
+from ambit_gpx.poi_format import waypoint_type
 
 
 # ---------------------------------------------------------------------------
@@ -385,7 +386,13 @@ def cmd_import_waypoints(ctx, gpx_file):
             _, protocol, value = wpt.type.split(":", 2)
             if not value.isdecimal() or len(value) > 5 or int(value) > 65535:
                 raise click.ClickException(f"Invalid waypoint type: {wpt.type}")
-            wp["Type" if protocol == "nsp" else "_type"] = int(value)
+            source_key = "Type" if protocol == "nsp" else "_type"
+            target = ctx.obj["backend"]
+            target_key = "Type" if target == "usb" else "_type"
+            try:
+                wp[target_key] = waypoint_type({"Name": wp["Name"], source_key: int(value)}, target)
+            except RuntimeError as exc:
+                raise click.ClickException(str(exc)) from exc
         waypoints.append(wp)
 
     if not waypoints:

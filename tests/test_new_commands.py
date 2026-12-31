@@ -59,6 +59,62 @@ def _make_mock_backend(waypoints=None):
     return backend
 
 
+@pytest.mark.parametrize("target, source, tag", [
+    ("usb", "sds", "suunto:sds:5"), ("sds", "usb", "suunto:nsp:5"),
+    ("sds", "usb", "suunto:nsp:0"), ("usb", "sds", "suunto:sds:9"),
+])
+def test_unmapped_poi_category_stops_entire_import_before_connecting(runner, tmp_path, target, source, tag):
+    path = tmp_path / "mixed.gpx"
+    path.write_text(
+        '<gpx version="1.1"><wpt lat="1" lon="2"><name>First</name></wpt>'
+        f'<wpt lat="3" lon="4"><name>Summit</name><type>{tag}</type></wpt></gpx>'
+    )
+    with patch("ambit_gpx.cli._get_backend") as connect:
+        result = runner.invoke(cli, ["--backend", target, "import-waypoints", str(path)])
+    assert result.exit_code == 1
+    assert "Summit" in result.output and f"--backend {source}" in result.output
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("target, tag, field, expected", [
+    ("usb", "suunto:sds:0", "Type", 9),
+    ("sds", "suunto:nsp:9", "_type", 0),
+    ("usb", "suunto:nsp:0", "Type", 0),
+    ("sds", "suunto:sds:9", "_type", 9),
+])
+def test_poi_import_preserves_native_and_translates_generic_codes(runner, tmp_path, target, tag, field, expected):
+    path = tmp_path / "poi.gpx"
+    path.write_text(
+        '<gpx version="1.1"><wpt lat="1" lon="2"><time>2025-01-02T03:04:05Z</time>'
+        f'<name>Camp</name><type>{tag}</type></wpt></gpx>'
+    )
+    backend = _make_mock_backend()
+    with patch("ambit_gpx.cli._get_backend", return_value=backend):
+        result = runner.invoke(cli, ["--backend", target, "import-waypoints", str(path)])
+    assert result.exit_code == 0, result.output
+    wp, = backend.put_waypoints.call_args.args[0]
+    assert wp[field] == expected
+    assert wp["Timestamp"] == "2025-01-02T03:04:05"
+
+
+def test_backend_calls_cannot_silently_drop_foreign_categories():
+    from ambit_gpx.backend_sds import SDSBackend
+    from ambit_gpx.backend_usb import USBBackend
+
+    usb, sds = USBBackend(), SDSBackend()
+    usb._usb = MagicMock()
+    usb._read_routes_flash = MagicMock(return_value=[])
+    sds._client = MagicMock()
+    sds._client.get_route_list.return_value = {"Status": 200, "Body": {"Content": {"ids": []}}}
+    wp = dict(Name="Camp", Latitude=1, Longitude=2)
+    with pytest.raises(RuntimeError, match="--backend sds"):
+        usb.put_waypoints([dict(wp, _type=5)])
+    with pytest.raises(RuntimeError, match="--backend usb"):
+        sds.put_waypoints([dict(wp, Type=5)])
+    usb._usb.poi_write.assert_not_called()
+    sds._client.post_waypoints.assert_not_called()
+
+
 class TestSimplify:
     def test_in_place_keeps_paths_metadata_and_retained_point_data(self, runner, tmp_path):
         from xml.etree import ElementTree as ET

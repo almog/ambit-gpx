@@ -12,7 +12,7 @@ import os
 
 from ambit_gpx.backend import AmbitBackend, DeviceInfo, RouteHeader, RoutePoint
 from ambit_gpx.gpx_convert import build_sds_payload
-from ambit_gpx.poi_format import MAX_POIS
+from ambit_gpx.poi_format import MAX_POIS, waypoint_type
 from ambit_gpx.sds_client import SDSClient, connect
 
 CACHE_PATH = os.path.expanduser("~/.ambit-gpx/routes.json")
@@ -247,7 +247,7 @@ class SDSBackend:
         pois = [
             {
                 "creation": wp["_creation"] if wp.get("_creation") is not None else int(time.time()),
-                "type": wp.get("_type", 0),
+                "type": waypoint_type(wp, "sds"),
                 "latitude": wp["Latitude"],
                 "longitude": wp["Longitude"],
                 "name": wp["Name"],

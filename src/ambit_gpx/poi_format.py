@@ -37,9 +37,31 @@ from datetime import datetime, timezone
 
 COORD_SCALE = 10_000_000          # lat/lon stored as i32 × 1e-7
 NSP_TYPE_GENERIC = 9              # SDS type 0 → NSP type 9 (generic POI)
+SDS_TYPE_GENERIC = 0
 MAX_POIS = 250
 _SBEM_MARKER = b"SBEM0102U/"     # 10 bytes, written at start of each record
 _SBEM_PREFIX = b"SBEM0102"       # 8 bytes, used in finalize payload
+
+
+def waypoint_type(wp: dict, backend: str) -> int:
+    """Only the generic category has a verified mapping between protocols."""
+    if backend == "usb":
+        native, foreign, source = "Type", "_type", "sds"
+        generic, foreign_generic = NSP_TYPE_GENERIC, SDS_TYPE_GENERIC
+    elif backend == "sds":
+        native, foreign, source = "_type", "Type", "usb"
+        generic, foreign_generic = SDS_TYPE_GENERIC, NSP_TYPE_GENERIC
+    else:
+        raise ValueError(f"Unknown waypoint backend: {backend}")
+
+    if native in wp:
+        return wp[native]
+    if foreign in wp and wp[foreign] != foreign_generic:
+        raise RuntimeError(
+            f"Cannot preserve the icon for '{wp['Name']}' with --backend {backend}. "
+            f"Use --backend {source} to restore this waypoint."
+        )
+    return generic
 
 
 @dataclass

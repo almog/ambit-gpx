@@ -216,6 +216,10 @@ Replaces all waypoints on the watch with those from a GPX file. Only `<wpt>` (wa
 
 Export and restore with the same backend to preserve the waypoint category.
 GPX files store the category in `<type>` and the creation time in `<time>`.
+The generic icon converts between USB and SDS. If a Suunto category has no
+verified mapping to the selected backend, the entire import stops before
+connecting to the watch. Use the backend that exported the file.
+
 Before replacing a nonempty USB waypoint list, the tool saves the originals
 to `~/.ambit-gpx/recovery-*.gpx`. It removes that file after verifying the
 new list. After a failed write, inspect the recovery file and use
