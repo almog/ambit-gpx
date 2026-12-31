@@ -12,7 +12,7 @@ from ambit_gpx.backend_usb import USBBackend
 from ambit_gpx.cli import cli
 from ambit_gpx.poi_format import Poi, decode_poi_payload, encode_finalize_payload, encode_poi_payload
 from ambit_gpx.route_format import Route, RoutePoint, encode_routes
-from tests.test_e2e import TEST_GPX
+from tests.test_e2e import TEST_GPX, temporary_route
 from tests.test_gps_orbit import orbit
 
 
@@ -168,6 +168,43 @@ def test_route_cli_roundtrip_preserves_original_bytes(watch, tmp_path):
     assert device.flash == original
     assert device.pois == before
     assert device.commits == [usb.ROUTES_START] * 2
+
+
+@pytest.mark.parametrize("phase", ["transfer", "commit", "lost ack", "readback", "in test"])
+def test_temporary_route_cleans_up_only_committed_uploads(watch, phase):
+    device = watch._usb
+    original = device.flash.copy()
+    device.failure = phase
+    with pytest.raises(OSError, match=phase):
+        with temporary_route(watch, "E2E Test", watch.get_route(1)):
+            assert phase == "in test"
+            raise OSError("in test")
+    assert device.flash == original
+    expected = 0 if phase in ("transfer", "commit") else 2
+    assert device.commits == [usb.ROUTES_START] * expected
+
+
+@pytest.mark.parametrize("change", ["name", "coordinates", "two additions", "lost original"])
+def test_temporary_route_refuses_ambiguous_cleanup(watch, change, monkeypatch):
+    points = watch.get_route(1)
+    upload = watch.put_route
+    device = watch._usb
+
+    def interrupted(name, points):
+        if change == "lost original":
+            watch.delete_route(1)
+        if change == "coordinates":
+            points = [dict(p, Latitude=10) for p in points]
+        upload("Other" if change == "name" else name, points)
+        if change == "two additions":
+            upload("Other", points)
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(watch, "put_route", interrupted)
+    with pytest.raises(pytest.fail.Exception, match="refusing automatic cleanup"):
+        with temporary_route(watch, "E2E Test", points):
+            pytest.fail("unexpected success")
+    assert len(device.commits) == (2 if change in ("two additions", "lost original") else 1)
 
 
 def test_waypoints_cli_roundtrip_restores_populated_watch(watch, tmp_path):

@@ -36,6 +36,15 @@ def _haversine_m(lat1, lon1, lat2, lon2):
     return 2 * R * math.asin(math.sqrt(a))
 
 
+def matches_route_readback(expected: list[dict], saved: list[dict]) -> bool:
+    """Compare paths in order, allowing metre-level watch coordinate rounding."""
+    return len(expected) == len(saved) and all(
+        _haversine_m(a["Latitude"], a["Longitude"], b["Latitude"], b["Longitude"]) <= 2
+        and abs(a.get("Altitude", 0) - b.get("Altitude", 0)) <= 1
+        for a, b in zip(expected, saved)
+    )
+
+
 # ---------------------------------------------------------------------------
 # GPX → route points
 # ---------------------------------------------------------------------------

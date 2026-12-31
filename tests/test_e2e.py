@@ -15,6 +15,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from ambit_gpx.gpx_convert import matches_route_readback
+
 pytestmark = pytest.mark.e2e
 
 TEST_GPX = """\
@@ -58,13 +60,27 @@ def temporary_route(backend, name, points):
     if headers and hasattr(backend, "_client"):
         pytest.skip("SDS cannot reliably restore existing route headers")
     original = {h["Id"]: backend.get_route(h["Id"]) for h in headers}
-    new_id = backend.put_route(name, points)
+    new_id = None
     try:
+        new_id = backend.put_route(name, points)
         assert new_id not in original
         yield new_id
     finally:
-        if new_id not in original:
-            backend.delete_route(new_id)
+        # A commit can succeed even if the acknowledgement or readback fails.
+        current = backend.list_routes()
+        if current != headers:
+            added = [h for h in current if h["Id"] not in original]
+            if (len(added) != 1 or [h for h in current if h["Id"] in original] != headers
+                    or any(backend.get_route(rid) != saved for rid, saved in original.items())):
+                pytest.fail("Unexpected route list change; refusing automatic cleanup")
+            candidate = added[0]
+            rid = candidate["Id"]
+            saved = backend.get_route(rid)
+            if ((new_id is not None and rid != new_id) or candidate["Name"] not in ("", name)
+                    or candidate["RoutePointCount"] != len(points)
+                    or not matches_route_readback(points, saved)):
+                pytest.fail("Cannot identify test route; refusing automatic cleanup")
+            backend.delete_route(rid)
         assert backend.list_routes() == headers
         for rid, saved in original.items():
             assert backend.get_route(rid) == saved
