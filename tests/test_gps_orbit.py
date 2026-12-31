@@ -1,3 +1,4 @@
+import hashlib
 import struct
 from unittest.mock import MagicMock, Mock, patch
 
@@ -114,3 +115,22 @@ def test_gps_chunk_bounds_and_finalization():
     u.send_command.side_effect = lambda c, *args: (c, None if c == usb.CMD_DATA_TAIL else 10, b"")
     with pytest.raises(RuntimeError, match="failed"):
         u.gps_orbit_write(orbit())
+
+
+def test_freshness_uses_verified_file_for_zero_header():
+    u = gps_usb()
+    u.gps_orbit_header_read.return_value = bytes(8)
+    stored = u.read_flash.return_value
+    u.get_memory_map.return_value["GpsSGEE"].checksum = hashlib.sha256(stored).hexdigest().upper()
+    u.read_flash.side_effect = lambda addr, size: stored[:size]
+    assert u.gps_orbit_write(orbit())["status"] == "up_to_date"
+    u.send_command.assert_not_called()
+
+
+def test_older_gps_requires_explicit_override():
+    u = gps_usb()
+    u.gps_orbit_header_read.return_value = header_from_orbit_data(orbit(16))
+    with pytest.raises(RuntimeError, match="older"):
+        u.gps_orbit_write(orbit())
+    u.send_command.assert_not_called()
+    assert u.gps_orbit_write(orbit(), force=True)["status"] == "updated"

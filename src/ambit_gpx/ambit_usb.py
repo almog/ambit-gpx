@@ -321,7 +321,9 @@ class AmbitUSB:
 
     def gps_orbit_write(self, data: bytes, force: bool = False) -> dict:
         """Write only a complete legacy orbit file in the mapped GPS area."""
-        from ambit_gpx.gps_orbit import header_from_orbit_data, validate_orbit_data
+        from ambit_gpx.gps_orbit import (
+            GPS_ORBIT_MIN_SIZE, header_from_orbit_data, orbit_time, validate_orbit_data,
+        )
 
         validate_orbit_data(data)
         mem = self.get_memory_map()
@@ -336,9 +338,21 @@ class AmbitUSB:
             raise RuntimeError("GPS data does not fit in the mapped GPS area")
 
         expected_header = header_from_orbit_data(data)
-        current_header = self.gps_orbit_header_read()
-        if current_header == expected_header and not force:
-            return {"status": "up_to_date", "bytes": len(data), "header": current_header.hex()}
+        if not force:
+            current = self.gps_orbit_header_read()
+            if not any(current):
+                # The Peak can return zeros outside a write session even with
+                # a valid file. Only trust a bounded, checksum-verified copy.
+                size = struct.unpack("<I", self.read_flash(area.addr, 4))[0]
+                if GPS_ORBIT_MIN_SIZE <= size <= min(area.size, 140000) - 4:
+                    stored = self.read_flash(area.addr, size + 4)
+                    if hashlib.sha256(stored).hexdigest() == area.checksum.lower():
+                        validate_orbit_data(stored[4:])
+                        current = header_from_orbit_data(stored[4:])
+            if current == expected_header:
+                return {"status": "up_to_date", "bytes": len(data), "header": current.hex()}
+            if any(current) and orbit_time(expected_header) < orbit_time(current):
+                raise RuntimeError("GPS file is older than the watch data. Use --force to downgrade.")
 
         self._ack(CMD_WRITE_START)
         for offset in range(0, len(blob), GPS_ORBIT_CHUNK_SIZE):
