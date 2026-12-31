@@ -2,7 +2,9 @@
 
 A CLI tool to manage GPS routes on Suunto Ambit watches, replacing the discontinued Movescount/Moveslink service.
 
-Communicates **directly with the watch over USB HID** — no Suuntolink, no cloud, no macOS dependency.
+Manage routes and waypoints offline **directly over USB HID** without
+SuuntoLink or a cloud account. `sync-gps` downloads GPS assistance data
+from Suunto unless you supply a local orbit file with `--file`.
 
 **Supported watch:** Ambit3 Peak. Direct USB uses the Peak's device ID and
 checks its known route and GPS memory layout before writing. Other Ambit3
@@ -13,7 +15,7 @@ variants are unverified.
 ## Requirements
 
 - Python 3.10+
-- [`hidapi`](https://github.com/libusb/hidapi) (installed automatically as a dependency)
+- [`hidapi`](https://github.com/libusb/hidapi) (installed automatically with the `usb` or `all` extras)
 - macOS, Linux, or any platform with hidapi support
 
 No Suuntolink required.
