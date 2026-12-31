@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 
 COORD_SCALE = 10_000_000          # lat/lon stored as i32 × 1e-7
 NSP_TYPE_GENERIC = 9              # SDS type 0 → NSP type 9 (generic POI)
+MAX_POIS = 250
 _SBEM_MARKER = b"SBEM0102U/"     # 10 bytes, written at start of each record
 _SBEM_PREFIX = b"SBEM0102"       # 8 bytes, used in finalize payload
 
@@ -63,13 +64,23 @@ _MIN_NAME_LEN = 12   # watch requires ≥12-char name field (63-byte minimum pay
 
 def _encode_poi_record(poi: Poi, flags: int = 1) -> bytes:
     """Encode one variable-length POI record (no outer index/count)."""
+    if not (-90 <= poi.latitude <= 90 and -180 <= poi.longitude <= 180):
+        raise RuntimeError("Invalid waypoint coordinates")
+    if not isinstance(poi.nsp_type, int) or not 0 <= poi.nsp_type <= 65535:
+        raise RuntimeError("Invalid waypoint type")
     if not poi.name.isascii() or not poi.name.isprintable() or not 1 <= len(poi.name) <= 15:
         raise RuntimeError("USB waypoint names require 1 to 15 printable ASCII characters")
     name_bytes = poi.name.encode("ascii")
     if len(name_bytes) < _MIN_NAME_LEN:
         name_bytes = name_bytes.ljust(_MIN_NAME_LEN)  # pad with spaces to meet min
-    ts = (poi.timestamp[:19] if poi.timestamp else _utc_timestamp()).encode("ascii")
-    assert len(ts) == 19, f"bad timestamp length: {ts!r}"
+    timestamp = poi.timestamp or _utc_timestamp()
+    try:
+        datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S")
+    except ValueError as exc:
+        raise RuntimeError("Invalid waypoint timestamp") from exc
+    if len(timestamp) != 19 or not timestamp.isascii():
+        raise RuntimeError("Invalid waypoint timestamp")
+    ts = timestamp.encode("ascii")
 
     rec = bytearray()
     rec.append(flags)
@@ -95,6 +106,8 @@ def encode_poi_payload(pois: list[Poi], start_index: int = 0) -> bytes:
 
 def encode_finalize_payload(total_count: int) -> bytes:
     """Build the 0x1201 finalize payload (fixed 19 bytes)."""
+    if not 0 <= total_count <= MAX_POIS:
+        raise RuntimeError(f"Watch supports at most {MAX_POIS} waypoints")
     buf = bytearray(19)
     buf[4] = total_count
     buf[6:14] = _SBEM_PREFIX

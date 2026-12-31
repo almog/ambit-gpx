@@ -16,7 +16,7 @@ Commands:
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import timezone
 
 import click
 
@@ -304,8 +304,7 @@ def cmd_waypoints(ctx, output):
 
     OUTPUT  Output .gpx filename (default: waypoints.gpx)
     """
-    import gpxpy
-    import gpxpy.gpx
+    from ambit_gpx.gpx_convert import waypoints_to_gpx
 
     backend = _get_backend(ctx)
     try:
@@ -317,26 +316,7 @@ def cmd_waypoints(ctx, output):
         click.echo("No waypoints on watch.")
         return
 
-    gpx = gpxpy.gpx.GPX()
-    for wp in waypoints:
-        lat = wp.get("Latitude") if "Latitude" in wp else wp.get("latitude")
-        lon = wp.get("Longitude") if "Longitude" in wp else wp.get("longitude")
-        alt = wp.get("Altitude") if "Altitude" in wp else wp.get("altitude")
-        name = wp.get("Name") if "Name" in wp else wp.get("name", "")
-        if lat is None or lon is None:
-            continue
-        wpt = gpxpy.gpx.GPXWaypoint(latitude=lat, longitude=lon, elevation=alt, name=name)
-        # NSP and SDS use different numeric category codes.
-        if "Type" in wp:
-            wpt.type = f"suunto:nsp:{wp['Type']}"
-        elif "_type" in wp:
-            wpt.type = f"suunto:sds:{wp['_type']}"
-        if wp.get("Timestamp"):
-            wpt.time = datetime.fromisoformat(wp["Timestamp"]).replace(tzinfo=timezone.utc)
-        elif wp.get("_creation") is not None:
-            wpt.time = datetime.fromtimestamp(wp["_creation"], tz=timezone.utc)
-        gpx.waypoints.append(wpt)
-
+    gpx = waypoints_to_gpx(waypoints)
     with open(output, "w", encoding="utf-8") as f:
         f.write(gpx.to_xml())
 
@@ -368,8 +348,9 @@ def cmd_import_waypoints(ctx, gpx_file):
 
     waypoints = []
     for wpt in gpx.waypoints:
-        if wpt.latitude is None or wpt.longitude is None:
-            continue
+        if (wpt.latitude is None or wpt.longitude is None
+                or not -90 <= wpt.latitude <= 90 or not -180 <= wpt.longitude <= 180):
+            raise click.ClickException("Invalid waypoint coordinates")
         wp = {
             "Name": (wpt.name or "").strip() or "WPT",
             "Latitude": wpt.latitude,

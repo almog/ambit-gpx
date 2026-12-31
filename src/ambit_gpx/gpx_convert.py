@@ -13,6 +13,7 @@ is applied via gpxpy.
 
 import math
 import time
+from datetime import datetime, timezone
 
 import gpxpy
 import gpxpy.gpx
@@ -209,3 +210,26 @@ def route_points_to_gpx(name: str, points: list[dict]) -> str:
         ))
 
     return gpx.to_xml()
+
+
+def waypoints_to_gpx(waypoints: list[dict]) -> gpxpy.gpx.GPX:
+    gpx = gpxpy.gpx.GPX()
+    for wp in waypoints:
+        lat = wp.get("Latitude") if "Latitude" in wp else wp.get("latitude")
+        lon = wp.get("Longitude") if "Longitude" in wp else wp.get("longitude")
+        alt = wp.get("Altitude") if "Altitude" in wp else wp.get("altitude")
+        name = wp.get("Name") if "Name" in wp else wp.get("name", "")
+        if lat is None or lon is None:
+            continue
+        wpt = gpxpy.gpx.GPXWaypoint(latitude=lat, longitude=lon, elevation=alt, name=name)
+        # NSP and SDS use different numeric category codes.
+        if "Type" in wp:
+            wpt.type = f"suunto:nsp:{wp['Type']}"
+        elif "_type" in wp:
+            wpt.type = f"suunto:sds:{wp['_type']}"
+        if wp.get("Timestamp"):
+            wpt.time = datetime.fromisoformat(wp["Timestamp"]).replace(tzinfo=timezone.utc)
+        elif wp.get("_creation") is not None:
+            wpt.time = datetime.fromtimestamp(wp["_creation"], tz=timezone.utc)
+        gpx.waypoints.append(wpt)
+    return gpx

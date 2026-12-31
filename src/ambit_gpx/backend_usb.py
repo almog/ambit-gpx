@@ -179,7 +179,10 @@ class USBBackend:
         Each dict must have 'Name', 'Latitude', 'Longitude'.
         This replaces ALL existing POIs on the watch.
         """
-        from ambit_gpx.poi_format import NSP_TYPE_GENERIC, Poi
+        from ambit_gpx.poi_format import MAX_POIS, NSP_TYPE_GENERIC, Poi
+        # USB routes reserve at least a start and end waypoint each.
+        if waypoints and len(waypoints) + 2 * len(self._read_routes_flash()) > MAX_POIS:
+            raise RuntimeError("Too many waypoints including existing route markers")
         pois = [
             Poi(
                 name=wp["Name"],

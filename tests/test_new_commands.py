@@ -17,6 +17,7 @@ def test_usb_restore_preserves_category_and_timestamp(tmp_path):
 
     backend = USBBackend()
     backend._usb = MagicMock()
+    backend._read_routes_flash = MagicMock(return_value=[])
     original = [Poi("Camp", 1, 2, nsp_type=5, timestamp="2025-01-02T03:04:05")]
     backend._usb.poi_read.return_value = original
     backend.put_waypoints(backend.get_waypoints())

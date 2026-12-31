@@ -472,16 +472,52 @@ class AmbitUSB:
         The 0x0B02 + 0x0B24 read-init step is required; without it 0x0B25 is
         accepted (sr=10) but silently not committed.
         """
-        from ambit_gpx.poi_format import encode_poi_payload, encode_finalize_payload
+        from collections import Counter
+        from pathlib import Path
+        from tempfile import NamedTemporaryFile
+
+        from ambit_gpx.gpx_convert import waypoints_to_gpx
+        from ambit_gpx.poi_format import (
+            decode_poi_payload, encode_poi_payload, encode_finalize_payload,
+        )
+
+        finalize = encode_finalize_payload(len(pois))
         records = [encode_poi_payload([poi]) for poi in pois]
-        self.poi_read()  # required read-init
-        self.nav_memory_delete()
-        for payload in records:
-            self._ack(CMD_POI_WRITE, payload)
-        self._ack(CMD_POI_FINALIZE, encode_finalize_payload(len(pois)))
-        self._hid_reconnect()
-        if len(self.poi_read()) != len(pois):
-            raise RuntimeError("POI write verification failed")
+        expected = [decode_poi_payload(record)[0] for record in records]
+        original = self.poi_read()  # required read-init
+        backup = None
+        if original:
+            for poi in original:
+                encode_poi_payload([poi])  # ensure the snapshot can be restored
+            gpx = waypoints_to_gpx([
+                dict(Name=p.name, Latitude=p.latitude, Longitude=p.longitude,
+                     Type=p.nsp_type, Timestamp=p.timestamp)
+                for p in original
+            ])
+            directory = Path.home() / ".ambit-gpx"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                    prefix="recovery-", suffix=".gpx", delete=False) as f:
+                f.write(gpx.to_xml())
+                backup = Path(f.name)
+
+        def key(p):
+            return p.name, p.latitude, p.longitude, p.nsp_type, p.timestamp
+
+        try:
+            self.nav_memory_delete()
+            for payload in records:
+                self._ack(CMD_POI_WRITE, payload)
+            self._ack(CMD_POI_FINALIZE, finalize)
+            self._hid_reconnect()
+            if Counter(map(key, self.poi_read())) != Counter(map(key, expected)):
+                raise RuntimeError("POI write verification failed")
+        except (RuntimeError, OSError) as exc:
+            if backup is not None:
+                raise RuntimeError(f"{exc}. Original waypoints saved to {backup}") from exc
+            raise
+        if backup is not None:
+            backup.unlink()
 
     def _drain_stale_packets(self) -> int:
         """Drain any stale packets from the HID read buffer. Returns count drained."""

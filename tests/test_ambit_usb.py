@@ -123,3 +123,36 @@ def test_reject_lossy_poi_names_before_delete(name):
     with pytest.raises(RuntimeError, match="ASCII"):
         u.poi_write([Poi("Valid", 1, 2), Poi(name, 2, 3)])
     u.send_command.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", [
+    [Poi("One", 0, 0)] * 251, [Poi("Two", 0, 240)], [Poi("Three", float("nan"), 0)],
+    [Poi("Four", 0, 0, timestamp="bad")], [Poi("Five", 0, 0, nsp_type=-1)],
+])
+def test_preflight_before_deleting_pois(invalid):
+    u = fake_usb()
+    with pytest.raises(RuntimeError):
+        u.poi_write([Poi("Valid", 1, 1)] + invalid)
+    u.send_command.assert_not_called()
+
+
+def test_failed_replacement_leaves_recovery_gpx(tmp_path, monkeypatch):
+    import gpxpy
+    monkeypatch.setenv("HOME", str(tmp_path))
+    u = fake_usb()
+    original = [Poi("Camp", 1, 2, 5, "2026-01-01T00:00:00")]
+    u.poi_read = Mock(return_value=original)
+    with pytest.raises(RuntimeError, match="Original waypoints saved"):
+        u.poi_write([Poi("Different", 3, 4)])
+    backup, = (tmp_path / ".ambit-gpx").glob("recovery-*.gpx")
+    poi, = gpxpy.parse(backup.read_text()).waypoints
+    assert (poi.name, poi.type, poi.time.year) == ("Camp", "suunto:nsp:5", 2026)
+
+
+def test_route_markers_reduce_poi_capacity():
+    backend = USBBackend()
+    backend._read_routes_flash = Mock(return_value=[object()])
+    backend._usb.poi_write = Mock()
+    with pytest.raises(RuntimeError, match="route markers"):
+        backend.put_waypoints([{"Name": "A", "Latitude": 1, "Longitude": 2}] * 249)
+    backend._usb.poi_write.assert_not_called()
