@@ -417,6 +417,7 @@ class TestUSBBackend:
         flash_data = flash_data + b'\xff' * (130000 - len(flash_data))
 
         mock_usb = MagicMock()
+        mock_usb.poi_read.return_value = []
         mock_usb.connect.return_value = MagicMock(
             model="Ambit3 Peak", serial="ABC123", firmware=(2, 4, 17)
         )
@@ -532,6 +533,21 @@ class TestUSBBackend:
         remaining = decode_routes(written_data)
         assert len(remaining) == 0
 
+    @pytest.mark.parametrize("count", [245, None])
+    def test_put_route_checks_shared_capacity_before_writing(self, count):
+        from ambit_gpx.backend_usb import USBBackend
+
+        b = USBBackend()
+        b._usb = self._make_mock_usb(self._make_test_routes())
+        b.connect()
+        if count is None:
+            b._usb.poi_read.side_effect = RuntimeError("Cannot read waypoints")
+        else:
+            b._usb.poi_read.return_value = [object()] * count
+        with pytest.raises(RuntimeError, match="waypoints"):
+            b.put_route("New", b.get_route(1))
+        b._usb.write_flash.assert_not_called()
+
     def test_put_route(self):
         from ambit_gpx.backend_usb import USBBackend
         routes = self._make_test_routes()
@@ -548,6 +564,7 @@ class TestUSBBackend:
             {"Latitude": 48.1, "Longitude": 2.1, "Altitude": 40.0,
              "RelativeDistance": 1.0, "Type": 24, "Name": "End"},
         ]
+        mock_usb.poi_read.return_value = [object()] * 244  # 3 routes with 2 markers each
         new_id = backend.put_route("Paris Route", new_points)
         assert new_id == 3
         mock_usb.write_flash.assert_called_once()

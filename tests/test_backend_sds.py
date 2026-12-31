@@ -106,6 +106,27 @@ class TestListRoutes:
 
 
 class TestRouteWrites:
+    @pytest.mark.parametrize("count", [244, 245, None])
+    def test_upload_checks_pois_and_all_route_markers(self, count):
+        client = MagicMock()
+        client.get_route_list.return_value = {"Status": 200, "Body": {"Content": {"ids": [2]}}}
+        client.get_waypoints.return_value = {
+            "Status": 200, "Body": [dict(latitude=1, longitude=2)] * count if count else None,
+        }
+        pts = [dict(Latitude=1, Longitude=2 + i / 1000, RelativeDistance=i / 2,
+                    Type=5 if i == 1 else None) for i in range(3)]
+        client.get_route.return_value = {"Status": 200, "Body": {"RoutePoints": pts}}
+        client.put_route.return_value = {"Status": 200}
+        backend = _make_backend(client)
+        if count == 244:
+            with patch("ambit_gpx.backend_sds._load_cache", return_value={}), patch("ambit_gpx.backend_sds._save_cache"):
+                assert backend.put_route("Full", pts) == 1
+            client.put_route.assert_called_once()
+        else:
+            with pytest.raises(RuntimeError, match="waypoint"):
+                backend.put_route("Overflow", pts)
+            client.put_route.assert_not_called()
+
     @pytest.mark.parametrize("reply", [
         {"Status": 409}, {"Status": 200, "Body": {}},
         {"Status": 200, "Body": {"Content": {"ids": [1, 1]}}},

@@ -11,6 +11,7 @@ import math
 
 from ambit_gpx.ambit_usb import AmbitUSB, DeviceInfo as USBDeviceInfo
 from ambit_gpx.backend import DeviceInfo, RouteHeader, RoutePoint
+from ambit_gpx.poi_format import MAX_POIS, NSP_TYPE_GENERIC, Poi
 from ambit_gpx.route_format import (
     Route,
     RoutePoint as FmtRoutePoint,
@@ -134,6 +135,9 @@ class USBBackend:
         routes = self._read_routes_flash()
         if len(routes) >= 50:
             raise RuntimeError("Watch already has 50 routes (maximum)")
+        # USB records expose start and end markers, not one POI per track point.
+        if len(self._usb.poi_read()) + 2 * (len(routes) + 1) > MAX_POIS:
+            raise RuntimeError("Too many waypoints including the new route markers")
 
         # Compute total distance
         total_m = 0.0
@@ -179,7 +183,6 @@ class USBBackend:
         Each dict must have 'Name', 'Latitude', 'Longitude'.
         This replaces ALL existing POIs on the watch.
         """
-        from ambit_gpx.poi_format import MAX_POIS, NSP_TYPE_GENERIC, Poi
         # USB routes reserve at least a start and end waypoint each.
         if waypoints and len(waypoints) + 2 * len(self._read_routes_flash()) > MAX_POIS:
             raise RuntimeError("Too many waypoints including existing route markers")

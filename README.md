@@ -151,6 +151,8 @@ uv run ambit-gpx import <file.gpx> --name "Custom Name"   # override name
 ```
 
 - Watch limit: 50 routes, 1000 points per route.
+- Route markers and standalone POIs share 250 slots. Each route needs at
+  least two slots for its start and end. SDS also counts intermediate markers.
 - Route names: up to 15 UTF-8 bytes over USB, 50 characters over SDS.
 - USB waypoint names must be 1 to 15 printable ASCII characters.
 - Files with more than 1000 points are simplified automatically.

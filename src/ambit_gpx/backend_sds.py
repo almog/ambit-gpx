@@ -12,6 +12,7 @@ import os
 
 from ambit_gpx.backend import AmbitBackend, DeviceInfo, RouteHeader, RoutePoint
 from ambit_gpx.gpx_convert import build_sds_payload
+from ambit_gpx.poi_format import MAX_POIS
 from ambit_gpx.sds_client import SDSClient, connect
 
 CACHE_PATH = os.path.expanduser("~/.ambit-gpx/routes.json")
@@ -29,6 +30,11 @@ def _save_cache(cache: dict):
     os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
     with open(CACHE_PATH, "w", encoding="utf-8") as f:
         json.dump(cache, f, indent=2)
+
+
+def _marker_count(points: list[RoutePoint]) -> int:
+    # Some SDS versions omit the endpoint types.
+    return 2 + sum(bool(p.get("Type")) for p in points[1:-1])
 
 
 class SDSBackend:
@@ -132,15 +138,23 @@ class SDSBackend:
     def get_route(self, route_id: int) -> list[RoutePoint]:
         return self._read_route(route_id)[1]
 
+    def _check_capacity(self, ids: list[int], count: int) -> None:
+        markers = sum(_marker_count(self.get_route(rid)) for rid in ids)
+        if count + markers > MAX_POIS:
+            raise RuntimeError("Too many waypoints including route markers")
+        if self._route_ids() != ids:
+            raise RuntimeError("SDS route list changed during capacity check")
+
     def put_route(self, name: str, points: list[RoutePoint]) -> int:
         if len(name) > 50:
             raise RuntimeError("SDS route names must fit in 50 characters. Use --name.")
-        existing_ids = set(self._route_ids())
+        existing_ids = self._route_ids()
         new_id = 1
         while new_id in existing_ids:
             new_id += 1
         if len(existing_ids) >= 50:
             raise RuntimeError("Watch already has 50 routes (maximum)")
+        self._check_capacity(existing_ids, len(self.get_waypoints()) + _marker_count(points))
 
         payload = build_sds_payload(name, points, route_id=new_id)
         resp = self._client.put_route(self._serial, payload)
@@ -222,7 +236,6 @@ class SDSBackend:
 
     def put_waypoints(self, waypoints: list[dict]) -> None:
         import time
-        from ambit_gpx.poi_format import MAX_POIS
 
         if len(waypoints) > MAX_POIS or any(
             not (-90 <= p["Latitude"] <= 90 and -180 <= p["Longitude"] <= 180)
@@ -230,12 +243,7 @@ class SDSBackend:
         ):
             raise RuntimeError("Invalid waypoint count or coordinates")
         if waypoints:
-            available = MAX_POIS
-            for rid in self._route_ids():
-                points = self.get_route(rid)
-                available -= max(2, sum(bool(p["Type"]) for p in points))
-            if len(waypoints) > available:
-                raise RuntimeError("Too many waypoints including existing route markers")
+            self._check_capacity(self._route_ids(), len(waypoints))
         pois = [
             {
                 "creation": wp["_creation"] if wp.get("_creation") is not None else int(time.time()),
