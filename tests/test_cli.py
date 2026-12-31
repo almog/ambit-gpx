@@ -199,6 +199,28 @@ class TestImport:
 # ---------------------------------------------------------------------------
 
 class TestExport:
+    def test_backup_reserves_unique_names(self, runner, patch_backend, tmp_path):
+        patch_backend.list_routes.return_value = [
+            {"Id": 1, "Name": "A/B"}, {"Id": 2, "Name": "A:B"},
+        ]
+        existing = tmp_path / "A_B.gpx"
+        existing.write_text("original")
+        result = runner.invoke(cli, ["export", "--all", "--dir", str(tmp_path)])
+        assert result.exit_code == 0
+        assert existing.read_text() == "original"
+        assert len(list(tmp_path.glob("*.gpx"))) == 3
+        assert runner.invoke(cli, ["export", "1", str(existing)]).exit_code != 0
+        assert existing.read_text() == "original"
+
+    def test_failed_fetch_is_not_a_successful_backup(self, runner, patch_backend, tmp_path):
+        patch_backend.get_route.side_effect = [RuntimeError("lost"), [], _make_points(3)]
+        result = runner.invoke(cli, ["export", "--all", "--dir", str(tmp_path)])
+        assert result.exit_code != 0
+        assert "2 of 3" in result.output
+        assert len(list(tmp_path.glob("*.gpx"))) == 1
+        patch_backend.get_route.side_effect = RuntimeError("lost")
+        assert runner.invoke(cli, ["export", "1"]).exit_code != 0
+
     def test_export_single_creates_file(self, runner, patch_backend, tmp_path):
         out = tmp_path / "out.gpx"
         result = runner.invoke(cli, ["--backend", "sds", "export", "1", str(out)])

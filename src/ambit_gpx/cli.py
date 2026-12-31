@@ -197,7 +197,7 @@ def cmd_import(ctx, gpx_file, name):
 # ---------------------------------------------------------------------------
 
 @cli.command("export")
-@click.argument("route_id", required=False, default=None)
+@click.argument("route_id", required=False, type=click.IntRange(min=1))
 @click.argument("output", type=click.Path(), default=None, required=False)
 @click.option("--all", "export_all", is_flag=True, help="Export all routes to a directory")
 @click.option("--dir", "out_dir", default=".", show_default=True, help="Output directory (with --all)")
@@ -207,8 +207,10 @@ def cmd_export(ctx, route_id, output, export_all, out_dir):
     Download a route from the watch to a GPX file.
 
     ROUTE_ID  Numeric ID shown by 'ambit-gpx list' (omit with --all)
-    OUTPUT    Output .gpx filename (default: route_<id>.gpx)
+    OUTPUT    Output .gpx filename (default: route name or route_<id>.gpx)
     """
+    if export_all and route_id is not None:
+        raise click.UsageError("Use either a ROUTE_ID or --all, not both.")
     if not export_all and route_id is None:
         click.echo("Error: provide a ROUTE_ID or use --all.", err=True)
         sys.exit(1)
@@ -221,35 +223,54 @@ def cmd_export(ctx, route_id, output, export_all, out_dir):
                 click.echo("No routes on watch.")
                 return
             os.makedirs(out_dir, exist_ok=True)
+            failures = 0
             for h in headers:
-                _export_one(backend, h["Id"], h["Name"], out_dir=out_dir)
+                try:
+                    _export_one(backend, h["Id"], h["Name"], out_dir=out_dir)
+                except (RuntimeError, OSError) as exc:
+                    click.echo(f"Route {h['Id']}: {exc}", err=True)
+                    failures += 1
+            if failures:
+                raise click.ClickException(f"Could not export {failures} of {len(headers)} routes.")
         else:
-            route_id = int(route_id)
             # Try to get the name from route list
             headers = backend.list_routes()
             name = next((h["Name"] for h in headers if h["Id"] == route_id), f"route_{route_id}")
             _export_one(backend, route_id, name, output=output)
+    except (RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
     finally:
         backend.close()
 
 
 def _export_one(backend, route_id: int, name: str, output=None, out_dir="."):
-    try:
-        points = backend.get_route(route_id)
-    except RuntimeError as e:
-        click.echo(f"Error: could not fetch route {route_id}: {e}", err=True)
-        return
-
+    points = backend.get_route(route_id)
+    if not points:
+        raise RuntimeError(f"Route {route_id} has no points")
     gpx_str = route_points_to_gpx(name, points)
-
+    generated = output is None
     if output is None:
         safe_name = "".join(c if c.isalnum() or c in " _-" else "_" for c in name).strip()
         if not safe_name:
             safe_name = f"route_{route_id}"
         output = os.path.join(out_dir, f"{safe_name}.gpx")
 
-    with open(output, "w", encoding="utf-8") as f:
-        f.write(gpx_str)
+    suffix = 0
+    while True:
+        try:
+            f = open(output, "x", encoding="utf-8")
+            break
+        except FileExistsError:
+            if not generated:
+                raise
+            suffix += 1
+            output = os.path.join(out_dir, f"{safe_name}_{route_id}_{suffix}.gpx")
+    try:
+        with f:
+            f.write(gpx_str)
+    except OSError:
+        os.unlink(output)
+        raise
     click.echo(f"Saved '{name}' -> {output} ({len(points)} points)")
 
 
