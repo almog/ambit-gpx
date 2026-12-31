@@ -114,7 +114,7 @@ def _simplify(points: list, target: int) -> list:
 
 
 def _simplify_indices(points: list, target: int) -> list[int]:
-    """Iterative Douglas-Peucker: split the worst remaining segment first."""
+    """Split the largest remaining horizontal or elevation error first."""
     if target < 2:
         raise ValueError("Need at least two points")
     if len(points) <= target:
@@ -122,12 +122,21 @@ def _simplify_indices(points: list, target: int) -> list[int]:
     lat0, lon0, _ = points[0]
     x_scale = 111120 * math.cos(math.radians(lat0))
     xy = [((lon - lon0) * x_scale, (lat - lat0) * 111120) for lat, lon, _ in points]
+    elevations = [ele for _, _, ele in points]
     pending = []
 
     def consider(start, end):
         x, y = xy[start]
         dx, dy = xy[end][0] - x, xy[end][1] - y
         length_sq = dx * dx + dy * dy
+        # Missing elevations aren't sea level. Use the nearest measured heights
+        # at the segment ends for scoring only, never to fill in GPX samples.
+        left, right = start, end
+        while left < right and elevations[left] is None:
+            left += 1
+        while right > left and elevations[right] is None:
+            right -= 1
+        z0, z1 = elevations[left], elevations[right]
         worst = 0.5 ** 2  # sub-metre detail is below the USB coordinate resolution
         split = None
         for i in range(start + 1, end):
@@ -135,6 +144,8 @@ def _simplify_indices(points: list, target: int) -> list[int]:
             # Clamp to the finite segment: collinear backtracking matters.
             t = min(1, max(0, (px * dx + py * dy) / length_sq)) if length_sq else 0
             error = (px - t * dx) ** 2 + (py - t * dy) ** 2
+            if elevations[i] is not None:
+                error += (elevations[i] - (z0 + t * (z1 - z0))) ** 2
             if error > worst:
                 worst, split = error, i
         if split is not None:
@@ -170,7 +181,14 @@ def simplify_gpx(data: bytes) -> tuple[bytes, int, int]:
                 lat, lon = float(node.getAttribute("lat")), float(node.getAttribute("lon"))
                 if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                     raise ValueError("Invalid route coordinates")
-                points.append((lat, lon, None))
+                ele = children(node, "ele")
+                height = None
+                if ele:
+                    height = float("".join(n.data for n in ele[0].childNodes
+                                           if n.nodeType in (n.TEXT_NODE, n.CDATA_SECTION_NODE)))
+                    if not math.isfinite(height):
+                        raise ValueError("Invalid route elevation")
+                points.append((lat, lon, height))
             before += len(nodes)
             keep = set(_simplify_indices(points, MAX_POINTS))
             after += len(keep)

@@ -19,6 +19,7 @@ from ambit_gpx.gpx_convert import (
     build_sds_payload,
     gpx_to_route_points,
     route_points_to_gpx,
+    simplify_gpx,
 )
 
 
@@ -278,6 +279,35 @@ class TestBuildSdsPayload:
 # ---------------------------------------------------------------------------
 
 class TestGpxToRoutePoints:
+    @pytest.mark.parametrize("path_type", ["tracks", "routes"])
+    def test_straight_climb_and_descent_survive_both_simplification_paths(self, tmp_path, path_type):
+        path = tmp_path / "hill.gpx"
+        raw = [(32 + i * 0.00001, 35, 600 - abs(i - 500)) for i in range(1001)]
+        path.write_text(make_gpx(**{path_type: raw}))
+        _, uploaded, original = gpx_to_route_points(str(path))
+        reduced, before, after = simplify_gpx(path.read_bytes())
+        assert before == original == 1001
+        assert after == len(uploaded) == 3
+        assert [p["Altitude"] for p in uploaded] == [100, 600, 100]
+        assert _calc_ascent(uploaded) == 500
+        path.write_bytes(reduced)
+        assert gpx_to_route_points(str(path))[1] == uploaded
+
+    def test_simplification_keeps_valley_and_ignores_missing_samples(self):
+        raw = [(i / 1000, 0, alt) for i, alt in enumerate([100, None, -40, 30, 100])]
+        assert _simplify(raw, 4) == [raw[0], raw[2], raw[-1]]
+
+    def test_simplification_keeps_elevation_extremes_with_missing_endpoints(self):
+        raw = [(i / 1000, 0, alt) for i, alt in enumerate([None, 0, 40, 100, 0, None])]
+        simplified = _simplify(raw, 5)
+        assert raw[3] in simplified
+        assert simplified[0] == raw[0] and simplified[-1] == raw[-1]
+        assert len(simplified) <= 5
+
+    def test_linear_grade_simplifies_like_flat_ground(self):
+        raw = [(i / 1000, 0, i * 10) for i in range(30)]
+        assert _simplify(raw, 10) == [raw[0], raw[-1]]
+
     @pytest.mark.parametrize("return_steps", [600, 480])
     def test_out_and_back_keeps_turnaround(self, tmp_path, return_steps):
         path = tmp_path / "turn.gpx"

@@ -187,7 +187,9 @@ uv run ambit-gpx simplify <file.gpx> -o out.gpx     # write simplified file
 ```
 
 Preview how many points would be removed to fit the 1000-point watch limit, without connecting to the watch.
-Each track segment and route is simplified separately. The output retains
+Each track segment and route is simplified separately. Both `simplify` and
+`import` use elevation changes as well as turns to select points, so a
+straight climb and descent can retain its summit. The output retains
 standalone waypoints, metadata and extensions on retained points. Files that
 need no reduction are copied unchanged. Import still takes one path at a time.
 
