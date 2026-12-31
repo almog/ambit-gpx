@@ -53,38 +53,30 @@ def gpx_to_route_points(gpx_path: str, route_name: str | None = None) -> tuple[s
     """
     Parse a GPX file and return (name, route_points, original_count).
 
-    Extracts the first track or route found.
+    Requires a single nonempty track segment or route.
     Applies simplification if > MAX_POINTS points.
     original_count is the number of points before simplification.
     """
     with open(gpx_path, "r", encoding="utf-8") as f:
         gpx = gpxpy.parse(f)
 
-    # Prefer tracks, fall back to routes
-    raw_points = []
-    name = route_name
-
-    if gpx.tracks:
-        track = gpx.tracks[0]
-        if name is None:
-            name = track.name or _stem(gpx_path)
+    if not gpx.tracks and not gpx.routes:
+        raise ValueError(f"No tracks or routes found in {gpx_path}")
+    paths = [(route.name, route.points) for route in gpx.routes if route.points]
+    for track in gpx.tracks:
         segments = [seg for seg in track.segments if seg.points]
         if len(segments) > 1:
             raise ValueError("Multiple track segments: split them into separate GPX files before import")
-        for seg in segments:
-            for pt in seg.points:
-                raw_points.append((pt.latitude, pt.longitude, pt.elevation))
-    elif gpx.routes:
-        route = gpx.routes[0]
-        if name is None:
-            name = route.name or _stem(gpx_path)
-        for pt in route.points:
-            raw_points.append((pt.latitude, pt.longitude, pt.elevation))
-    else:
-        raise ValueError(f"No tracks or routes found in {gpx_path}")
-
-    if not raw_points:
+        if segments:
+            paths.append((track.name, segments[0].points))
+    if not paths:
         raise ValueError("GPX file contains no points")
+    if len(paths) > 1:
+        raise ValueError("Multiple tracks or routes: split them into separate GPX files before import")
+
+    path_name, points = paths[0]
+    name = route_name if route_name is not None else path_name or _stem(gpx_path)
+    raw_points = [(pt.latitude, pt.longitude, pt.elevation) for pt in points]
     for lat, lon, ele in raw_points:
         if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise ValueError("Invalid route coordinates")

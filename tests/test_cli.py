@@ -133,6 +133,34 @@ class TestList:
 # ---------------------------------------------------------------------------
 
 class TestImport:
+    @pytest.mark.parametrize("paths", [("trk", "trk"), ("rte", "rte"), ("rte", "trk")])
+    def test_ambiguous_import_never_connects(self, paths, runner, patch_backend, tmp_path):
+        parts = {
+            "trk": '<trk><trkseg><trkpt lat="1" lon="2"/><trkpt lat="1" lon="3"/></trkseg></trk>',
+            "rte": '<rte><rtept lat="4" lon="5"/><rtept lat="4" lon="6"/></rte>',
+        }
+        gpx = tmp_path / "multi.gpx"
+        gpx.write_text('<gpx version="1.1">' + "".join(parts[p] for p in paths) + "</gpx>")
+        result = runner.invoke(cli, ["import", str(gpx), "--name", "Trip"])
+        assert result.exit_code == 1
+        assert "Multiple tracks or routes" in result.output
+        assert "separate GPX files" in result.output
+        patch_backend.connect.assert_not_called()
+        patch_backend.put_route.assert_not_called()
+
+    @pytest.mark.parametrize("path", [
+        '<trk><name>Trip</name><trkseg/><trkseg><trkpt lat="1" lon="2"/><trkpt lat="1" lon="3"/></trkseg></trk>',
+        '<rte><name>Trip</name><rtept lat="4" lon="5"/><rtept lat="4" lon="6"/></rte>',
+    ], ids=["track", "route"])
+    def test_empty_containers_do_not_hide_the_only_path(self, path, runner, patch_backend, tmp_path):
+        gpx = tmp_path / "one.gpx"
+        gpx.write_text(f'<gpx version="1.1"><wpt lat="0" lon="0"/><rte/><trk/>{path}</gpx>')
+        result = runner.invoke(cli, ["import", str(gpx)])
+        assert result.exit_code == 0, result.output
+        name, points = patch_backend.put_route.call_args.args
+        assert name == "Trip"
+        assert len(points) == 2
+
     def test_successful_import(self, runner, patch_backend, tmp_path):
         gpx = tmp_path / "trail.gpx"
         gpx.write_text(_make_gpx("Trail"))

@@ -156,7 +156,9 @@ uv run ambit-gpx import <file.gpx> --name "Custom Name"   # override name
 - Route names: up to 15 UTF-8 bytes over USB, 50 characters over SDS.
 - USB waypoint names must be 1 to 15 printable ASCII characters.
 - Files with more than 1000 points are simplified automatically.
-- Split tracks containing multiple segments into separate GPX files first.
+- Import accepts one nonempty track segment or route. Split files containing
+  multiple tracks, segments, or routes before importing. Empty paths and
+  standalone waypoints are ignored.
 
 ### `export`
 

@@ -151,7 +151,7 @@ def cmd_list(ctx):
 @click.option("--name", "-n", default=None, help="Override route name (default: GPX filename stem)")
 @click.pass_context
 def cmd_import(ctx, gpx_file, name):
-    """Import a GPX file as a new route on the watch."""
+    """Import one GPX track segment or route as a new route on the watch."""
     try:
         route_name, points, original_count = gpx_to_route_points(gpx_file, name)
     except Exception as e:
