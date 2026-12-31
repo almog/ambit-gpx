@@ -122,6 +122,14 @@ def cmd_simplify(gpx_file, output):
 
     if original <= MAX_POINTS:
         click.echo(f"No simplification needed (limit is {MAX_POINTS}).")
+        if output:
+            from shutil import copyfile
+            try:
+                if os.path.realpath(gpx_file) != os.path.realpath(output):
+                    copyfile(gpx_file, output)
+            except OSError as exc:
+                raise click.ClickException(str(exc)) from exc
+            click.echo(f"Written to {output}")
         return
 
     simplified = _simplify(raw, MAX_POINTS)

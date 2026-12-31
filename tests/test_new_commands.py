@@ -60,6 +60,16 @@ def _make_mock_backend(waypoints=None):
 
 
 class TestSimplify:
+    @pytest.mark.parametrize("points", [2, MAX_POINTS])
+    def test_output_preserves_small_file_verbatim(self, points, runner, tmp_path):
+        src = tmp_path / "small.gpx"
+        dest = tmp_path / "out.gpx"
+        src.write_text(_make_gpx(points))
+        dest.write_text("stale")
+        result = runner.invoke(cli, ["simplify", str(src), "-o", str(dest)])
+        assert result.exit_code == 0
+        assert dest.read_bytes() == src.read_bytes()
+
     def test_small_file_no_simplification_needed(self, runner, tmp_path):
         gpx = tmp_path / "small.gpx"
         gpx.write_text(_make_gpx(10))
