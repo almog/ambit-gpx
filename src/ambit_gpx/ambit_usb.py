@@ -233,6 +233,12 @@ class AmbitUSB:
             return echo, sr, bytes(payload)
         raise RuntimeError(f"No matching USB response for 0x{cmd:04x}")
 
+    def _ack(self, cmd: int, data: bytes = b"") -> bytes:
+        echo, sr, response = self.send_command(cmd, data)
+        if echo != cmd or sr != 10:
+            raise RuntimeError(f"USB command 0x{cmd:04x} failed: sr={sr}")
+        return response
+
     def read_flash(self, addr: int, length: int) -> bytes:
         """Read data from flash memory via 0x0B17. Returns raw bytes (no 8-byte echo header)."""
         if length == 0:
@@ -288,10 +294,7 @@ class AmbitUSB:
     def write_flash(self, addr: int, data: bytes) -> None:
         """Write data to flash memory via 0x0B1B (start) + 0x0B16 (chunks) + 0x0B18 (commit)."""
         self._drain_stale_packets()
-        # Send write_start
-        _, sr, _ = self.send_command(CMD_WRITE_START)
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"Write start failed: sr={sr}")
+        self._ack(CMD_WRITE_START)
 
         # Write in chunks
         chunk_size = 512
@@ -299,14 +302,14 @@ class AmbitUSB:
         while offset < len(data):
             chunk = data[offset:offset + chunk_size]
             payload = struct.pack("<II", addr + offset, len(chunk)) + chunk
-            _, sr, _ = self.send_command(CMD_DATA_WRITE, payload)
-            if sr is not None and sr != 10:
-                raise RuntimeError(f"Flash write failed at 0x{addr + offset:08x}: sr={sr}")
+            self._ack(CMD_DATA_WRITE, payload)
             offset += len(chunk)
 
         # Commit: data_tail_len tells the device the write is complete
         tail = struct.pack("<II", addr, len(data))
-        self.send_command(CMD_DATA_TAIL, tail)
+        self._ack(CMD_DATA_TAIL, tail)
+        if self.read_flash(addr, len(data)) != data:
+            raise RuntimeError("Route write verification failed")
 
     def gps_orbit_header_read(self) -> bytes:
         """Read the current 8-byte assisted GPS orbit header from the watch."""
@@ -322,9 +325,7 @@ class AmbitUSB:
 
         expected_header = header_from_orbit_data(data)
         self._drain_stale_packets()
-        _, sr, _ = self.send_command(CMD_WRITE_START)
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"GPS orbit write start failed: sr={sr}")
+        self._ack(CMD_WRITE_START)
 
         current_header = self.gps_orbit_header_read()
         if current_header == expected_header and not force:
@@ -350,17 +351,15 @@ class AmbitUSB:
 
         digest = hashlib.sha256(length_header + data).hexdigest().upper().encode("ascii")
         tail = struct.pack("<II", GPS_ORBIT_START, last_chunk_len) + digest
-        _, sr, _ = self.send_command(CMD_DATA_TAIL, tail)
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"GPS orbit finalize failed: sr={sr}")
+        self._ack(CMD_DATA_TAIL, tail)
+        if self.read_flash(GPS_ORBIT_START, len(data) + 4) != length_header + data:
+            raise RuntimeError("GPS orbit write verification failed")
 
         return {"status": "updated", "bytes": len(data), "header": expected_header.hex()}
 
     def _gps_orbit_write_chunk(self, address: int, chunk: bytes) -> None:
         payload = struct.pack("<II", address, len(chunk)) + chunk
-        _, sr, _ = self.send_command(CMD_DATA_WRITE, payload)
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"GPS orbit write failed at 0x{address:08x}: sr={sr}")
+        self._ack(CMD_DATA_WRITE, payload)
 
     def waypoint_count(self) -> int:
         """Get the number of user waypoints (POIs) stored on the watch."""
@@ -387,15 +386,11 @@ class AmbitUSB:
 
     def waypoint_write_raw(self, record: bytes) -> None:
         """Write a single waypoint record (raw packed bytes)."""
-        _, sr, _ = self.send_command(CMD_WAYPOINT_WRITE, record)
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"waypoint_write failed: sr={sr}")
+        self._ack(CMD_WAYPOINT_WRITE, record)
 
     def nav_memory_delete(self) -> None:
         """Delete all navigation data (waypoints + routes) from the watch."""
-        _, sr, _ = self.send_command(CMD_NAV_MEMORY_DELETE, b"")
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"nav_memory_delete failed: sr={sr}")
+        self._ack(CMD_NAV_MEMORY_DELETE)
 
     def get_memory_map(self) -> dict[str, MemArea]:
         """Read flash memory map via 0x0B21. Returns {name: MemArea}."""
@@ -462,9 +457,7 @@ class AmbitUSB:
         sequence.
         """
         self._drain_stale_packets()
-        _, sr, _ = self.send_command(CMD_NAV_SESSION, b"")
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"nav_session (0x0B26) failed: sr={sr}")
+        self._ack(CMD_NAV_SESSION)
 
     def poi_read(self) -> list:
         """Read all user POIs via NSP command 0x0B24. Returns list of Poi objects.
@@ -474,13 +467,16 @@ class AmbitUSB:
         """
         from ambit_gpx.poi_format import decode_poi_payload
         self._nav_session()
-        self.send_command(CMD_WAYPOINT_COUNT, b"")
-        _, sr, data = self.send_command(CMD_POI_READ, b'\x00\x00\x00\x00')
-        if sr == 258:
-            return []   # watch signals "no POIs" with this code
+        count = self.waypoint_count()
+        _, sr, data = self.send_command(CMD_POI_READ, bytes(4))
+        if sr == 258 and count == 0:
+            return []
         if sr != 10:
             raise RuntimeError(f"poi_read failed: sr={sr}")
-        return decode_poi_payload(data)
+        pois = decode_poi_payload(data)
+        if len(pois) != count:
+            raise RuntimeError(f"Expected {count} POIs but received {len(pois)}")
+        return pois
 
     def poi_write(self, pois: list) -> None:
         """Replace all user POIs on the watch.
@@ -494,30 +490,14 @@ class AmbitUSB:
         accepted (sr=10) but silently not committed.
         """
         from ambit_gpx.poi_format import encode_poi_payload, encode_finalize_payload
-        self._nav_session()
-
-        # Step 1: read-init (required before write — mirrors SDS protocol)
-        self.send_command(CMD_WAYPOINT_COUNT, b"")
-        self.send_command(CMD_POI_READ, b'\x00\x00\x00\x00')  # sr=258 if empty, ok
-
-        # Step 2: delete all existing POIs
-        _, sr, _ = self.send_command(CMD_NAV_MEMORY_DELETE, b"")
-        if sr is not None and sr != 10:
-            raise RuntimeError(f"poi_write: delete step failed: sr={sr}")
-
-        # Step 3: write each POI individually
+        self.poi_read()  # required read-init
+        self.nav_memory_delete()
         for poi in pois:
-            payload = encode_poi_payload([poi])
-            _, sr, _ = self.send_command(CMD_POI_WRITE, payload)
-            if sr is not None and sr != 10:
-                raise RuntimeError(f"poi_write: write failed for '{poi.name}': sr={sr}")
-
-        # Step 4: finalize
-        fin = encode_finalize_payload(len(pois))
-        self.send_command(CMD_POI_FINALIZE, fin)
-
-        # Step 5: reset HID session so subsequent 0x0B24 reads work
+            self._ack(CMD_POI_WRITE, encode_poi_payload([poi]))
+        self._ack(CMD_POI_FINALIZE, encode_finalize_payload(len(pois)))
         self._hid_reconnect()
+        if len(self.poi_read()) != len(pois):
+            raise RuntimeError("POI write verification failed")
 
     def _drain_stale_packets(self) -> int:
         """Drain any stale packets from the HID read buffer. Returns count drained."""

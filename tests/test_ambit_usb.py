@@ -59,3 +59,43 @@ def test_incomplete_poi_never_gets_invented_coordinates():
     for size in range(len(raw)):
         with pytest.raises(RuntimeError):
             decode_poi_payload(raw[:size])
+
+
+def fake_usb():
+    u = usb.AmbitUSB()
+    u._drain_stale_packets = Mock()
+    u._hid_reconnect = Mock()
+    u.send_command = Mock(side_effect=lambda cmd, *args: (cmd, 10, b""))
+    return u
+
+
+@pytest.mark.parametrize("failed", [usb.CMD_WRITE_START, usb.CMD_DATA_WRITE, usb.CMD_DATA_TAIL])
+@pytest.mark.parametrize("status", [None, 258])
+def test_route_write_requires_every_ack(failed, status):
+    u = fake_usb()
+    u.send_command.side_effect = lambda cmd, *args: (cmd, status if failed == cmd else 10, b"")
+    with pytest.raises(RuntimeError, match="failed"):
+        u.write_flash(10, b"abc")
+    assert u.send_command.call_args.args[0] == failed
+
+
+def test_route_write_requires_readback():
+    u = fake_usb()
+    u.read_flash = Mock(return_value=b"xyz")
+    with pytest.raises(RuntimeError, match="verification"):
+        u.write_flash(10, b"abc")
+
+
+def test_failed_poi_initialization_prevents_delete():
+    u = fake_usb()
+    with pytest.raises(RuntimeError, match="count"):
+        u.poi_write([])
+    assert usb.CMD_NAV_MEMORY_DELETE not in [c.args[0] for c in u.send_command.call_args_list]
+
+
+def test_poi_finalize_rejection_is_an_error():
+    u = fake_usb()
+    u.poi_read = Mock(return_value=[])
+    u.send_command.side_effect = lambda cmd, *args: (cmd, 258 if cmd == usb.CMD_POI_FINALIZE else 10, b"")
+    with pytest.raises(RuntimeError, match="1201"):
+        u.poi_write([Poi("One", 1, 1)])
