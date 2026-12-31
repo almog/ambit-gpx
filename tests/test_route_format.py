@@ -286,6 +286,13 @@ class TestFullRoundtrip:
         decoded = decode_routes(encoded)
         assert decoded[0].distance_m == 54321.0
 
+    def test_preserve_opaque_route_metadata(self):
+        route = self._make_route("R", [(31.0, 35.0, 100), (31.1, 35.1, 200)])
+        route.info_tail = bytes.fromhex("050006000000d2018802")
+        data = encode_routes([route])
+        assert data[74:84] == route.info_tail
+        assert encode_routes(decode_routes(data)) == data
+
     def test_relative_distance_preserved(self):
         pts = [
             RoutePoint(31.0, 35.0, 100, 0.0),

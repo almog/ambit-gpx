@@ -71,6 +71,8 @@ class Route:
     name: str
     points: list[RoutePoint] = field(default_factory=list)
     distance_m: float = 0.0   # total distance in metres
+    # Watch-generated metadata includes nonzero bytes even on identical tracks.
+    info_tail: bytes = field(default=b"\x05\x00\x06\x00" + bytes(6), repr=False)
 
     @property
     def point_count(self) -> int:
@@ -199,7 +201,7 @@ def _decode_route_info_head(data: bytes) -> tuple[int, int, int]:
 # 38      4     max_y (north bound, metres from midpoint, i32)
 # 42      2     unknown1 (5)
 # 44      2     unknown2 (6)
-# 46      6     reserved (zeros)
+# 46      6     opaque firmware metadata
 # ---------------------------------------------------------------------------
 
 _ROUTE_INFO_FMT = '<16sIHIiiiiHH6s'  # 52 bytes
@@ -232,9 +234,7 @@ def _encode_route_info(route: Route, start_index: int) -> bytes:
         mid_lon_raw,
         max_x,
         max_y,
-        5,                  # unknown1
-        6,                  # unknown2
-        b'\x00' * 6,        # reserved
+        *struct.unpack("<HH6s", route.info_tail),
     )
 
 
@@ -393,7 +393,8 @@ def decode_routes(data: bytes) -> list[Route]:
                 pt.name = "End"
             pts.append(pt)
 
-        routes.append(Route(name=name, points=pts, distance_m=float(dist_m)))
+        routes.append(Route(name=name, points=pts, distance_m=float(dist_m),
+                            info_tail=bytes(data[offset + 42:offset + ROUTE_INFO_SIZE])))
 
     if len(occupied) != total_points:
         raise ValueError("Route point totals do not match")
