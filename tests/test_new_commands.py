@@ -10,6 +10,25 @@ from click.testing import CliRunner
 from ambit_gpx.cli import cli
 from ambit_gpx.gpx_convert import MAX_POINTS
 
+
+def test_usb_restore_preserves_category_and_timestamp(tmp_path):
+    from ambit_gpx.backend_usb import USBBackend
+    from ambit_gpx.poi_format import Poi
+
+    backend = USBBackend()
+    backend._usb = MagicMock()
+    original = [Poi("Camp", 1, 2, nsp_type=5, timestamp="2025-01-02T03:04:05")]
+    backend._usb.poi_read.return_value = original
+    backend.put_waypoints(backend.get_waypoints())
+    backend._usb.poi_write.assert_called_once_with(original)
+    backend._usb.poi_write.reset_mock()
+    path = str(tmp_path / "poi.gpx")
+    with patch("ambit_gpx.cli._get_backend", return_value=backend):
+        runner = CliRunner()
+        assert runner.invoke(cli, ["waypoints", path]).exit_code == 0
+        assert runner.invoke(cli, ["import-waypoints", path]).exit_code == 0
+    backend._usb.poi_write.assert_called_once_with(original)
+
 SERIAL = "ABC123456"
 
 

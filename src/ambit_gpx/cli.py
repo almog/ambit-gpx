@@ -16,6 +16,7 @@ Commands:
 
 import os
 import sys
+from datetime import datetime, timezone
 
 import click
 
@@ -325,6 +326,15 @@ def cmd_waypoints(ctx, output):
         if lat is None or lon is None:
             continue
         wpt = gpxpy.gpx.GPXWaypoint(latitude=lat, longitude=lon, elevation=alt, name=name)
+        # NSP and SDS use different numeric category codes.
+        if "Type" in wp:
+            wpt.type = f"suunto:nsp:{wp['Type']}"
+        elif "_type" in wp:
+            wpt.type = f"suunto:sds:{wp['_type']}"
+        if wp.get("Timestamp"):
+            wpt.time = datetime.fromisoformat(wp["Timestamp"]).replace(tzinfo=timezone.utc)
+        elif wp.get("_creation") is not None:
+            wpt.time = datetime.fromtimestamp(wp["_creation"], tz=timezone.utc)
         gpx.waypoints.append(wpt)
 
     with open(output, "w", encoding="utf-8") as f:
@@ -360,11 +370,23 @@ def cmd_import_waypoints(ctx, gpx_file):
     for wpt in gpx.waypoints:
         if wpt.latitude is None or wpt.longitude is None:
             continue
-        waypoints.append({
+        wp = {
             "Name": (wpt.name or "").strip() or "WPT",
             "Latitude": wpt.latitude,
             "Longitude": wpt.longitude,
-        })
+        }
+        if wpt.time:
+            ts = wpt.time
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            wp["Timestamp"] = ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+            wp["_creation"] = int(ts.timestamp())
+        if wpt.type and wpt.type.startswith(("suunto:nsp:", "suunto:sds:")):
+            _, protocol, value = wpt.type.split(":", 2)
+            if not value.isdecimal() or len(value) > 5 or int(value) > 65535:
+                raise click.ClickException(f"Invalid waypoint type: {wpt.type}")
+            wp["Type" if protocol == "nsp" else "_type"] = int(value)
+        waypoints.append(wp)
 
     if not waypoints:
         click.echo("No <wpt> elements found in GPX file.", err=True)

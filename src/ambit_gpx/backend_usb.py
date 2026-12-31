@@ -168,6 +168,7 @@ class USBBackend:
                 "Latitude": p.latitude,
                 "Longitude": p.longitude,
                 "Type": p.nsp_type,
+                "Timestamp": p.timestamp,
             }
             for p in pois
         ]
@@ -178,12 +179,14 @@ class USBBackend:
         Each dict must have 'Name', 'Latitude', 'Longitude'.
         This replaces ALL existing POIs on the watch.
         """
-        from ambit_gpx.poi_format import Poi
+        from ambit_gpx.poi_format import NSP_TYPE_GENERIC, Poi
         pois = [
             Poi(
                 name=wp["Name"],
                 latitude=wp["Latitude"],
                 longitude=wp["Longitude"],
+                nsp_type=wp.get("Type", NSP_TYPE_GENERIC),
+                timestamp=wp.get("Timestamp", ""),
             )
             for wp in waypoints
         ]
