@@ -247,6 +247,12 @@ class TestExport:
 # ---------------------------------------------------------------------------
 
 class TestDelete:
+    @pytest.mark.parametrize("args", [["1", "--all"], ["--all", "1"], ["0"], ["invalid"]])
+    def test_bad_delete_never_connects(self, args, runner, patch_backend):
+        result = runner.invoke(cli, ["delete", *args])
+        assert result.exit_code == 2
+        patch_backend.connect.assert_not_called()
+
     def test_delete_single(self, runner, patch_backend):
         result = runner.invoke(cli, ["--backend", "sds", "delete", "1"])
         assert result.exit_code == 0

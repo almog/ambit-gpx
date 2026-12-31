@@ -258,7 +258,7 @@ def _export_one(backend, route_id: int, name: str, output=None, out_dir="."):
 # ---------------------------------------------------------------------------
 
 @cli.command("delete")
-@click.argument("route_id", required=False)
+@click.argument("route_id", required=False, type=click.IntRange(min=1))
 @click.option("--all", "delete_all", is_flag=True, help="Delete ALL routes from the watch")
 @click.pass_context
 def cmd_delete(ctx, route_id, delete_all):
@@ -267,6 +267,8 @@ def cmd_delete(ctx, route_id, delete_all):
 
     ROUTE_ID  Numeric ID shown by 'ambit-gpx list' (omit with --all)
     """
+    if delete_all and route_id is not None:
+        raise click.UsageError("Use either a ROUTE_ID or --all, not both.")
     if not delete_all and route_id is None:
         click.echo("Error: provide a ROUTE_ID or use --all.", err=True)
         sys.exit(1)
@@ -281,7 +283,6 @@ def cmd_delete(ctx, route_id, delete_all):
             backend.delete_all_routes()
             click.echo(f"Deleted all {len(headers)} routes.")
         else:
-            route_id = int(route_id)
             backend.delete_route(route_id)
             click.echo(f"Deleted route {route_id}.")
     except RuntimeError as e:
