@@ -159,7 +159,14 @@ class AmbitUSB:
             self._kill_sds()
 
         self._dev = hid.device()
-        self._dev.open(vid, pid)
+        try:
+            self._dev.open(vid, pid)
+        except OSError as e:
+            self._dev = None
+            raise RuntimeError(
+                f"Could not open the watch over USB ({e}). Check the connection and "
+                "USB permissions. Quit Moveslink2 or any other app using the watch and retry."
+            ) from e
         self._dev.set_nonblocking(0)
         self._seq = 0
 
