@@ -47,6 +47,8 @@ CMD_POI_WRITE = 0x0B25
 CMD_POI_FINALIZE = 0x1201
 GPS_ORBIT_START = 0x000704E0  # validated Ambit3 Peak address
 GPS_ORBIT_CHUNK_SIZE = 0x0400
+ROUTES_START = 0x0014C080
+ROUTES_CAPACITY = 130_000
 
 
 @dataclass
@@ -126,15 +128,19 @@ def _parse_sbem_tlv(data: bytes) -> list[tuple[int, bytes]]:
     """Parse SBEM TLV entries."""
     entries = []
     pos = 0
-    while pos < len(data) - 1:
+    while pos < len(data):
+        if len(data) - pos < 2:
+            raise RuntimeError("Truncated memory map header")
         tid = data[pos]
         tlen = data[pos + 1]
         pos += 2
-        if tlen == 0xFF and pos + 4 <= len(data):
+        if tlen == 0xFF:
+            if pos + 4 > len(data):
+                raise RuntimeError("Truncated memory map length")
             tlen = struct.unpack_from("<I", data, pos)[0]
             pos += 4
         if pos + tlen > len(data):
-            break
+            raise RuntimeError("Truncated memory map record")
         entries.append((tid, data[pos:pos + tlen]))
         pos += tlen
     return entries
@@ -270,7 +276,11 @@ class AmbitUSB:
         return result
 
     def write_flash(self, addr: int, data: bytes) -> None:
-        """Write data to flash memory via 0x0B1B (start) + 0x0B16 (chunks) + 0x0B18 (commit)."""
+        """Commit a route table, only at the known, mapped route address."""
+        area = self.get_memory_map().get("Routes")
+        if (area is None or addr != ROUTES_START or addr != area.addr
+                or not data or len(data) > min(area.size, ROUTES_CAPACITY)):
+            raise RuntimeError("Invalid route flash destination or size")
         self._drain_stale_packets()
         self._ack(CMD_WRITE_START)
 
@@ -372,7 +382,7 @@ class AmbitUSB:
         self._ack(CMD_WAYPOINT_WRITE, record)
 
     def nav_memory_delete(self) -> None:
-        """Delete all navigation data (waypoints + routes) from the watch."""
+        """Clear the user POIs during a replacement on the Ambit3 Peak."""
         self._ack(CMD_NAV_MEMORY_DELETE)
 
     def get_memory_map(self) -> dict[str, MemArea]:
@@ -389,14 +399,17 @@ class AmbitUSB:
         areas = {}
         for tid, tdata in entries:
             if tid == 0x4A:
-                null_pos = tdata.index(0)
-                name = tdata[:null_pos].decode('utf-8', errors='replace')
-                pos = null_pos + 1
-                null_pos2 = tdata.index(0, pos)
-                checksum = tdata[pos:null_pos2].decode('ascii', errors='replace')
-                pos = null_pos2 + 1
-                addr = struct.unpack_from("<I", tdata, pos)[0]
-                size = struct.unpack_from("<I", tdata, pos + 4)[0]
+                try:
+                    raw_name, raw_checksum, bounds = tdata.split(bytes(1), 2)
+                    name = raw_name.decode("ascii")
+                    checksum = raw_checksum.decode("ascii")
+                    addr, size = struct.unpack("<II", bounds)
+                except (ValueError, struct.error) as exc:
+                    raise RuntimeError("Malformed memory map record") from exc
+                if not name or name in areas or size == 0 or addr + size > 2**32:
+                    raise RuntimeError("Invalid memory map area")
+                if any(addr < a.addr + a.size and addr + size > a.addr for a in areas.values()):
+                    raise RuntimeError("Overlapping memory map areas")
                 areas[name] = MemArea(name=name, addr=addr, size=size, checksum=checksum)
 
         return areas

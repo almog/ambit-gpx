@@ -63,6 +63,9 @@ def test_incomplete_poi_never_gets_invented_coordinates():
 
 def fake_usb():
     u = usb.AmbitUSB()
+    u.get_memory_map = Mock(return_value={
+        "Routes": usb.MemArea("Routes", usb.ROUTES_START, usb.ROUTES_CAPACITY, ""),
+    })
     u._drain_stale_packets = Mock()
     u._hid_reconnect = Mock()
     u.send_command = Mock(side_effect=lambda cmd, *args: (cmd, 10, b""))
@@ -75,7 +78,7 @@ def test_route_write_requires_every_ack(failed, status):
     u = fake_usb()
     u.send_command.side_effect = lambda cmd, *args: (cmd, status if failed == cmd else 10, b"")
     with pytest.raises(RuntimeError, match="failed"):
-        u.write_flash(10, b"abc")
+        u.write_flash(usb.ROUTES_START, b"abc")
     assert u.send_command.call_args.args[0] == failed
 
 
@@ -83,7 +86,33 @@ def test_route_write_requires_readback():
     u = fake_usb()
     u.read_flash = Mock(return_value=b"xyz")
     with pytest.raises(RuntimeError, match="verification"):
-        u.write_flash(10, b"abc")
+        u.write_flash(usb.ROUTES_START, b"abc")
+
+
+@pytest.mark.parametrize("addr,size", [
+    (usb.GPS_ORBIT_START, 32), (usb.ROUTES_START + 1, 32),
+    (usb.ROUTES_START, usb.ROUTES_CAPACITY + 1), (usb.ROUTES_START, 0),
+])
+def test_bad_route_destination_never_starts_write(addr, size):
+    u = fake_usb()
+    with pytest.raises(RuntimeError, match="destination"):
+        u.write_flash(addr, bytes(size))
+    u.send_command.assert_not_called()
+
+
+def test_memory_map_rejects_truncation_and_overlap():
+    import struct
+
+    def entry(name, address):
+        data = name + bytes(2) + struct.pack("<II", address, 500)
+        return bytes([0x4A, len(data)]) + data
+
+    u = usb.AmbitUSB()
+    routes = entry(b"Routes", 100)
+    for data in [routes[:-1], routes + routes, routes + entry(b"Apps", 500)]:
+        u.send_command = Mock(return_value=(usb.CMD_MEMORY_MAP, 10, b"SBEM0102" + data))
+        with pytest.raises(RuntimeError, match="memory map"):
+            u.get_memory_map()
 
 
 def test_flash_read_retries_a_lost_frame_only_up_to_limit():
