@@ -1,7 +1,7 @@
 """
 End-to-end tests against a real Suunto Ambit3 Peak.
 
-Runs against both the USB and SDS backends. Skipped by default.
+Runs against both the USB and SDS backends. Deselected by default.
 
     pytest -m e2e           # both backends
     pytest -m e2e -k usb    # USB only

@@ -278,9 +278,9 @@ uv run --extra all pytest -m e2e -k usb                    # Read-only USB tests
 uv run --extra all pytest -m e2e -k usb --allow-writes     # Include USB write tests
 ```
 
-Replace `-k usb` with `-k sds` to test SDS separately. The `--allow-writes`
-option permits writes only for selected tests. It does not select hardware tests
-by itself. Use it only when your routes and POIs are backed up or safe to lose.
+Replace `-k usb` with `-k sds` to test SDS separately. Without `--allow-writes`,
+pytest deselects write tests during collection. The flag alone does not select
+hardware tests. Use it only when your routes and POIs are backed up or safe to lose.
 An interruption can prevent cleanup. The waypoint write test requires an empty
 POI list, and SDS route write tests require an empty route list.
 
