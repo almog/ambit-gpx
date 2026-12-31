@@ -195,36 +195,50 @@ class SDSBackend:
         if resp.get("Status") != 200:
             raise RuntimeError(f"Failed to get waypoints (status {resp.get('Status')})")
         body = resp.get("Body")
-        if isinstance(body, list):
-            raw = body
-        else:
-            body = body or {}
-            raw = (
-                body.get("POIs")
-                or body.get("Waypoints")
-                or body.get("Content", {}).get("POIs")
-                or body.get("Content", {}).get("Waypoints")
-                or []
-            )
-        return [
-            {
+        if isinstance(body, dict):
+            content = body.get("Content", body)
+            if isinstance(content, dict):
+                body = content.get("POIs", content.get("Waypoints"))
+        if not isinstance(body, list):
+            raise RuntimeError("SDS returned an invalid waypoint list")
+        result = []
+        for wp in body:
+            if not isinstance(wp, dict):
+                raise RuntimeError("SDS returned an invalid waypoint")
+            lat = wp.get("Latitude", wp.get("latitude"))
+            lon = wp.get("Longitude", wp.get("longitude"))
+            if not (isinstance(lat, (float, int)) and -90 <= lat <= 90
+                    and isinstance(lon, (float, int)) and -180 <= lon <= 180):
+                raise RuntimeError("SDS returned invalid waypoint coordinates")
+            result.append({
                 "Name": wp.get("Name", wp.get("name", "")).rstrip(),
-                "Latitude": wp.get("Latitude", wp.get("latitude", 0.0)),
-                "Longitude": wp.get("Longitude", wp.get("longitude", 0.0)),
+                "Latitude": lat,
+                "Longitude": lon,
                 "Altitude": wp.get("Altitude", wp.get("altitude", 0.0)),
-                # Preserved internally so put_waypoints can restore the exact
-                # creation timestamp (which SDS uses to derive the POI name).
-                "_creation": wp.get("creation"),
-                "_type": wp.get("type", 0),
-            }
-            for wp in raw
-        ]
+                "_creation": wp.get("creation", wp.get("Creation")),
+                "_type": wp.get("type", wp.get("Type", 0)),
+            })
+        return result
 
     def put_waypoints(self, waypoints: list[dict]) -> None:
         import time
+        from ambit_gpx.poi_format import MAX_POIS
+
+        if len(waypoints) > MAX_POIS or any(
+            not (-90 <= p["Latitude"] <= 90 and -180 <= p["Longitude"] <= 180)
+            for p in waypoints
+        ):
+            raise RuntimeError("Invalid waypoint count or coordinates")
+        if waypoints:
+            available = MAX_POIS
+            for rid in self._route_ids():
+                points = self.get_route(rid)
+                available -= max(2, sum(bool(p["Type"]) for p in points))
+            if len(waypoints) > available:
+                raise RuntimeError("Too many waypoints including existing route markers")
         pois = [
             {
-                "creation": wp.get("_creation") or int(time.time()),
+                "creation": wp["_creation"] if wp.get("_creation") is not None else int(time.time()),
                 "type": wp.get("_type", 0),
                 "latitude": wp["Latitude"],
                 "longitude": wp["Longitude"],

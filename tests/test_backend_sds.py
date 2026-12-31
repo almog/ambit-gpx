@@ -198,6 +198,22 @@ class TestGetRoute:
 
 
 class TestGetWaypoints:
+    @pytest.mark.parametrize("body", [None, {}, {"Content": {}}, [{"name": "Invalid"}]])
+    def test_incomplete_waypoint_snapshot_fails(self, body):
+        client = MagicMock()
+        client.get_waypoints.return_value = {"Status": 200, "Body": body}
+        with pytest.raises(RuntimeError, match="waypoint"):
+            _make_backend(client).get_waypoints()
+
+    def test_shared_capacity_checked_before_post(self):
+        client = MagicMock()
+        client.get_route_list.return_value = {"Status": 200, "Body": {"Content": {"ids": [1]}}}
+        point = dict(Latitude=1, Longitude=2, RelativeDistance=0, Type=23)
+        client.get_route.return_value = {"Status": 200, "Body": {"RoutePoints": [point]}}
+        with pytest.raises(RuntimeError, match="route markers"):
+            _make_backend(client).put_waypoints([dict(Name="Test", Latitude=1, Longitude=2)] * 249)
+        client.post_waypoints.assert_not_called()
+
     def test_list_body_parsed(self):
         """SDS returns waypoints as a bare list — not wrapped in a dict."""
         client = MagicMock()
