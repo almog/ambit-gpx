@@ -15,6 +15,7 @@ import heapq
 import math
 import time
 from datetime import datetime, timezone
+from xml.dom import minidom
 
 import gpxpy
 import gpxpy.gpx
@@ -100,11 +101,15 @@ def _stem(path: str) -> str:
 
 
 def _simplify(points: list, target: int) -> list:
+    return [points[i] for i in _simplify_indices(points, target)]
+
+
+def _simplify_indices(points: list, target: int) -> list[int]:
     """Iterative Douglas-Peucker: split the worst remaining segment first."""
     if target < 2:
         raise ValueError("Need at least two points")
     if len(points) <= target:
-        return points
+        return list(range(len(points)))
     lat0, lon0, _ = points[0]
     x_scale = 111120 * math.cos(math.radians(lat0))
     xy = [((lon - lon0) * x_scale, (lat - lat0) * 111120) for lat, lon, _ in points]
@@ -133,7 +138,39 @@ def _simplify(points: list, target: int) -> list:
         keep.append(split)
         consider(start, split)
         consider(split, end)
-    return [points[i] for i in sorted(keep)]
+    return sorted(keep)
+
+
+def simplify_gpx(data: bytes) -> tuple[bytes, int, int]:
+    """Thin each path in place in the XML, keeping metadata and extension namespaces."""
+    with minidom.parseString(data) as doc:
+        root = doc.documentElement
+        if root.localName != "gpx":
+            raise ValueError("Expected a GPX document")
+
+        def children(parent, tag):
+            return [n for n in parent.childNodes
+                    if n.localName == tag and n.namespaceURI == root.namespaceURI]
+
+        segments = [seg for trk in children(root, "trk") for seg in children(trk, "trkseg")]
+        before = after = 0
+        for path in segments + children(root, "rte"):
+            nodes = children(path, "trkpt" if path.localName == "trkseg" else "rtept")
+            points = []
+            for node in nodes:
+                lat, lon = float(node.getAttribute("lat")), float(node.getAttribute("lon"))
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    raise ValueError("Invalid route coordinates")
+                points.append((lat, lon, None))
+            before += len(nodes)
+            keep = set(_simplify_indices(points, MAX_POINTS))
+            after += len(keep)
+            for i, node in enumerate(nodes):
+                if i not in keep:
+                    path.removeChild(node)
+        if not before:
+            raise ValueError("GPX file contains no track or route points")
+        return (data if before == after else doc.toxml(encoding="utf-8")), before, after
 
 
 def _build_route_points(raw: list) -> list[dict]:

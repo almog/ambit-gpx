@@ -60,6 +60,45 @@ def _make_mock_backend(waypoints=None):
 
 
 class TestSimplify:
+    def test_in_place_keeps_paths_metadata_and_retained_point_data(self, runner, tmp_path):
+        from xml.etree import ElementTree as ET
+
+        src = tmp_path / "mixed.gpx"
+        pts = "".join(f'<trkpt lat="0" lon="{i / 1000}"/>' for i in range(1, MAX_POINTS + 1))
+        pts = ('<trkpt lat="0" lon="0"><time>2024-01-01T12:00:00Z</time>'
+               '<extensions><x:speed>3</x:speed></extensions></trkpt>') + pts
+        src.write_text(
+            '<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1" xmlns:x="urn:example">'
+            '<metadata><name>Trip</name></metadata><wpt lat="1" lon="2"><name>Camp</name></wpt>'
+            '<rte><rtept lat="1" lon="2"/></rte>'
+            f'<rte>{pts.replace("trkpt", "rtept")}</rte>'
+            f'<trk><trkseg>{pts}</trkseg><trkseg><trkpt lat="1" lon="2"/></trkseg></trk>'
+            f'<trk><trkseg>{pts}</trkseg></trk></gpx>'
+        )
+        result = runner.invoke(cli, ["simplify", str(src), "-o", str(src)])
+        assert result.exit_code == 0, result.output
+        root = ET.parse(src).getroot()
+        assert root.findtext("{*}metadata/{*}name") == "Trip"
+        assert root.findtext("{*}wpt/{*}name") == "Camp"
+        assert [len(r) for r in root.findall("{*}rte")] == [1, 2]
+        tracks = root.findall("{*}trk")
+        assert [[len(s) for s in t] for t in tracks] == [[2, 1], [2]]
+        for path in (tracks[0][0], tracks[1][0], root.findall("{*}rte")[1]):
+            assert path[0].findtext("{*}time") == "2024-01-01T12:00:00Z"
+            assert path[0].findtext("{*}extensions/{urn:example}speed") == "3"
+            assert path[-1].get("lon") == "1.0"
+
+    def test_failed_in_place_replacement_keeps_input(self, runner, tmp_path):
+        src = tmp_path / "original.gpx"
+        data = _make_gpx(MAX_POINTS + 1)
+        src.write_text(data)
+        with patch("pathlib.Path.replace", side_effect=OSError("disk full")):
+            result = runner.invoke(cli, ["simplify", str(src), "-o", str(src)])
+        assert result.exit_code != 0
+        assert "disk full" in result.output
+        assert src.read_text() == data
+        assert list(tmp_path.iterdir()) == [src]
+
     @pytest.mark.parametrize("points", [2, MAX_POINTS])
     def test_output_preserves_small_file_verbatim(self, points, runner, tmp_path):
         src = tmp_path / "small.gpx"

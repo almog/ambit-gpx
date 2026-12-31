@@ -17,10 +17,12 @@ Commands:
 import os
 import sys
 from datetime import timezone
+from pathlib import Path
 
 import click
 
-from ambit_gpx.gpx_convert import MAX_POINTS, gpx_to_route_points, route_points_to_gpx
+from ambit_gpx.files import atomic_write
+from ambit_gpx.gpx_convert import MAX_POINTS, gpx_to_route_points, route_points_to_gpx, simplify_gpx
 
 
 # ---------------------------------------------------------------------------
@@ -95,30 +97,23 @@ def cmd_simplify(gpx_file, output):
     With --output, writes the simplified GPX to a file.
     """
     try:
-        name, points, original = gpx_to_route_points(gpx_file)
+        data, original, count = simplify_gpx(Path(gpx_file).read_bytes())
     except Exception as exc:
         raise click.ClickException(f"Error reading GPX: {exc}") from exc
 
     click.echo(f"Original: {original} points")
-
-    if original <= MAX_POINTS:
+    if count == original:
         click.echo(f"No simplification needed (limit is {MAX_POINTS}).")
-        if output:
-            from shutil import copyfile
-            try:
-                if os.path.realpath(gpx_file) != os.path.realpath(output):
-                    copyfile(gpx_file, output)
-            except OSError as exc:
-                raise click.ClickException(str(exc)) from exc
-            click.echo(f"Written to {output}")
-        return
-
-    reduction = round((1 - len(points) / original) * 100)
-    click.echo(f"Simplified: {len(points)} points ({reduction}% reduction)")
+    else:
+        reduction = round((1 - count / original) * 100)
+        click.echo(f"Simplified: {count} points ({reduction}% reduction)")
 
     if output:
-        with click.open_file(output, "w", encoding="utf-8", atomic=True) as f:
-            f.write(route_points_to_gpx(name, points))
+        try:
+            if count != original or Path(gpx_file).resolve() != Path(output).resolve():
+                atomic_write(Path(output), data)
+        except OSError as exc:
+            raise click.ClickException(str(exc)) from exc
         click.echo(f"Written to {output}")
 
 
