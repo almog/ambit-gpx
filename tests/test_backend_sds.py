@@ -231,6 +231,15 @@ class TestGetWaypoints:
 
 
 class TestSyncGps:
+    @pytest.mark.parametrize("body", [None, {}, [], {"Available": "false"}, {"Available": None}])
+    def test_unknown_availability_is_not_current(self, body):
+        client = MagicMock()
+        b = _make_backend(client)
+        client.get_sgee.return_value = {"Status": 200, "Body": body}
+        with pytest.raises(RuntimeError, match="GPS"):
+            b.sync_gps()
+        client.post_sgee.assert_not_called()
+
     def test_up_to_date_when_no_sgee_available(self):
         client = MagicMock()
         b = _make_backend(client)

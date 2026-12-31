@@ -216,13 +216,18 @@ class SDSBackend:
         resp = self._client.get_sgee(self._serial, forced=force)
         if resp.get("Status") != 200:
             raise RuntimeError(f"Failed to check GPS data (status {resp.get('Status')})")
-        body = resp.get("Body") or {}
-        available = bool(body.get("Available") or body.get("GPSSGEEUpdateAvailable"))
+        body = resp.get("Body")
+        if not isinstance(body, dict):
+            raise RuntimeError("Invalid SDS GPS status response")
+        flags = [body[k] for k in ("Available", "GPSSGEEUpdateAvailable") if k in body]
+        if not flags or any(not isinstance(flag, bool) for flag in flags):
+            raise RuntimeError("SDS did not report GPS update availability")
+        available = any(flags)
         gps_uri = body.get("GPSSGEEFileURI") or body.get("GpsSGEEFileURI")
         glonass_uri = body.get("GlonassSGEEFileURI")
         if not available and not force:
             return {"status": "up_to_date", "backend": "sds"}
-        if not gps_uri:
+        if not isinstance(gps_uri, str) or not gps_uri.strip():
             raise RuntimeError("SDS did not return a GPS SGEE file URI")
 
         post = self._client.post_sgee(self._serial, gps_uri, glonass_uri)
