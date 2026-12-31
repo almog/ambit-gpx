@@ -8,7 +8,8 @@ Runs against both the USB and SDS backends. Deselected by default.
     pytest -m e2e -k sds    # SDS only (requires Suuntolink running)
 
 Add --allow-writes only if your routes and POIs are backed up
-or safe to lose. An interruption can leave test data behind or lose navigation data.
+or safe to lose. This also allows a normal USB GPS update from Suunto.
+An interruption can leave test data behind or lose navigation data.
 """
 
 from contextlib import contextmanager
@@ -206,6 +207,42 @@ class TestWaypoints:
         finally:
             backend.put_waypoints(original)
             assert backend.get_waypoints() == original
+
+
+def stored_gps(device):
+    from ambit_gpx.ambit_usb import GPS_ORBIT_START
+
+    area = device.get_memory_map()["GpsSGEE"]
+    assert area.addr == GPS_ORBIT_START and area.size == 140000
+    return device._read_stored_orbit(area)
+
+
+def check_gps_update(device, data):
+    from ambit_gpx.gps_orbit import header_from_orbit_data, orbit_time, validate_orbit_data
+
+    validate_orbit_data(data)
+    current = stored_gps(device)
+    if orbit_time(header_from_orbit_data(data)) <= orbit_time(header_from_orbit_data(current)):
+        pytest.skip("No newer Suunto GPS data; not forcing a flash write")
+    result = device.gps_orbit_write(data)
+    assert result["status"] == "updated"
+    assert stored_gps(device) == data
+
+
+@pytest.mark.parametrize("backend", ["usb"], indirect=True)
+class TestGpsOrbit:
+    def test_stored_gps(self, backend):
+        from ambit_gpx.gps_orbit import header_from_orbit_data
+
+        current = stored_gps(backend._usb)
+        header = backend._usb.gps_orbit_header_read()
+        assert header in (bytes(8), header_from_orbit_data(current))
+
+    @pytest.mark.usefixtures("allow_writes")
+    def test_newer_official_orbit(self, backend):
+        from ambit_gpx.gps_orbit import load_gps_orbit_data
+
+        check_gps_update(backend._usb, load_gps_orbit_data())
 
 
 class TestDeviceInfo:

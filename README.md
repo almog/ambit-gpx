@@ -298,6 +298,9 @@ pytest deselects write tests during collection. The flag alone does not select
 hardware tests. Use it only when your routes and POIs are backed up or safe to lose.
 An interruption can prevent cleanup. The waypoint write test requires an empty
 POI list, and SDS route write tests require an empty route list.
+The USB GPS write test downloads from Suunto, requires a verified existing
+orbit file, and only writes a strictly newer version. This update stays on the
+watch. To exclude it, use `-k "usb and not TestGpsOrbit"` with `--allow-writes`.
 
 ## How it works
 

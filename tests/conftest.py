@@ -5,7 +5,7 @@ def pytest_addoption(parser):
     parser.addoption(
         "--allow-writes",
         action="store_true",
-        help="Allow selected hardware tests to modify routes and POIs on the watch.",
+        help="Allow selected hardware tests to modify routes, POIs and assisted GPS data.",
     )
 
 

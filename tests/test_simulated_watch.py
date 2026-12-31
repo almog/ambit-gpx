@@ -12,7 +12,7 @@ from ambit_gpx.backend_usb import USBBackend
 from ambit_gpx.cli import cli
 from ambit_gpx.poi_format import Poi, decode_poi_payload, encode_finalize_payload, encode_poi_payload
 from ambit_gpx.route_format import Route, RoutePoint, encode_routes
-from tests.test_e2e import TEST_GPX, check_waypoint_snapshot, temporary_route
+from tests.test_e2e import TEST_GPX, check_gps_update, check_waypoint_snapshot, temporary_route
 from tests.test_gps_orbit import orbit
 
 
@@ -309,6 +309,15 @@ def test_cli_disconnect_reports_uncertain_outcome_without_repeating_write(watch,
         assert "Check the route list before retrying" in result.output
     elif operation == "import-waypoints":
         assert "Original waypoints saved" in result.output
+
+
+def test_hardware_gps_check_only_writes_strictly_newer_files(watch):
+    device = watch._usb
+    check_gps_update(device, orbit())
+    for day in (14, 15):
+        with pytest.raises(pytest.skip.Exception, match="No newer"):
+            check_gps_update(device, orbit(day))
+    assert device.commits == [usb.GPS_ORBIT_START]
 
 
 def test_gps_cli_updates_once_and_verifies_flash(watch, tmp_path):
