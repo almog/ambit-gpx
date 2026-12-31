@@ -62,7 +62,7 @@ def _get_backend(ctx) -> object:
         else:
             click.echo(f"Error: {e}", err=True)
         sys.exit(1)
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
@@ -136,6 +136,8 @@ def cmd_list(ctx):
         click.echo("-" * 40)
         for h in headers:
             click.echo(f"{str(h['Id']):<6} {str(h['RoutePointCount']):<8} {h['Name']}")
+    except (RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
     finally:
         backend.close()
 
@@ -165,6 +167,8 @@ def cmd_import(ctx, gpx_file, name):
     try:
         new_id = backend.put_route(route_name, points)
         click.echo(f"Done. '{route_name}' uploaded as route {new_id}.")
+    except OSError as exc:
+        raise click.ClickException(f"{exc}. Check the route list before retrying.") from exc
     except RuntimeError as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
@@ -290,6 +294,8 @@ def cmd_delete(ctx, route_id, delete_all):
         else:
             backend.delete_route(route_id)
             click.echo(f"Deleted route {route_id}.")
+    except OSError as exc:
+        raise click.ClickException(f"{exc}. Check the route list before retrying.") from exc
     except RuntimeError as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
@@ -318,7 +324,7 @@ def cmd_waypoints(ctx, output):
     backend = _get_backend(ctx)
     try:
         waypoints = backend.get_waypoints()
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     finally:
         backend.close()
@@ -393,7 +399,7 @@ def cmd_import_waypoints(ctx, gpx_file):
     try:
         backend.put_waypoints(waypoints)
         click.echo(f"Done. {len(waypoints)} waypoint(s) written.")
-    except (RuntimeError, AttributeError) as e:
+    except (RuntimeError, OSError, AttributeError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
     finally:
@@ -425,7 +431,7 @@ def cmd_sync_gps(ctx, source, force):
             click.echo("GPS data update started via SuuntoLink.")
         else:
             click.echo(f"GPS data sync finished: {status or 'unknown status'}")
-    except (RuntimeError, AttributeError) as e:
+    except (RuntimeError, OSError, AttributeError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
     finally:

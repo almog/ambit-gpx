@@ -241,6 +241,32 @@ def test_interrupted_flash_writes_are_not_retried(watch, phase, target):
     assert device.flash == original
 
 
+@pytest.mark.parametrize("operation", ["import", "delete", "sync-gps", "import-waypoints"])
+def test_cli_disconnect_reports_uncertain_outcome_without_repeating_write(watch, tmp_path, operation):
+    device = watch._usb
+    path = tmp_path / "input"
+    if operation == "sync-gps":
+        path.write_bytes(orbit())
+        args = [operation, "--file", str(path)]
+    elif operation == "delete":
+        args = [operation, "1"]
+    else:
+        if operation == "import":
+            path.write_text(TEST_GPX)
+        else:
+            command("waypoints", path)
+        args = [operation, str(path)]
+    device.failure = "lost ack"
+    result = CliRunner().invoke(cli, ["--backend", "usb", *args])
+    assert result.exit_code == 1
+    assert "Error: Disconnected: lost ack" in result.output
+    assert len(device.commits) == 1
+    if operation in ("import", "delete"):
+        assert "Check the route list before retrying" in result.output
+    elif operation == "import-waypoints":
+        assert "Original waypoints saved" in result.output
+
+
 def test_gps_cli_updates_once_and_verifies_flash(watch, tmp_path):
     device = watch._usb
     source = tmp_path / "orbit.bin"
