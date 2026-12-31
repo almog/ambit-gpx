@@ -7,8 +7,8 @@ Runs against both the USB and SDS backends. Skipped by default.
     pytest -m e2e -k usb    # USB only
     pytest -m e2e -k sds    # SDS only (requires Suuntolink running)
 
-Set AMBIT_ALLOW_TEST_WRITES=1 to also exercise writes on a disposable watch.
-An interruption can leave test data behind or lose navigation data.
+Set AMBIT_ALLOW_TEST_WRITES=1 only if your routes and POIs are backed up
+or safe to lose. An interruption can leave test data behind or lose navigation data.
 """
 
 import os
