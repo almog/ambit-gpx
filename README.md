@@ -285,10 +285,13 @@ The backend can also be set via the `AMBIT_BACKEND` environment variable.
 ## Tests
 
 ```bash
-uv run --extra all pytest                                  # Unit tests, no watch
+uv run --extra all pytest                                  # Unit tests and simulated watch
 uv run --extra all pytest -m e2e -k usb                    # Read-only USB tests
 uv run --extra all pytest -m e2e -k usb --allow-writes     # Include USB write tests
 ```
+
+The default suite uses a simulated USB watch to exercise GPX round trips,
+GPS updates, and recovery from interrupted writes. It needs no hardware.
 
 Replace `-k usb` with `-k sds` to test SDS separately. Without `--allow-writes`,
 pytest deselects write tests during collection. The flag alone does not select
