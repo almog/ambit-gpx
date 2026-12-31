@@ -44,7 +44,7 @@ CMD_NAV_SESSION = 0x0B26   # "start/reset navigation session" — required befor
 CMD_POI_READ = 0x0B24
 CMD_POI_WRITE = 0x0B25
 CMD_POI_FINALIZE = 0x1201
-GPS_ORBIT_START = 0x000704E0
+GPS_ORBIT_START = 0x000704E0  # validated Ambit3 Peak address
 GPS_ORBIT_CHUNK_SIZE = 0x0400
 
 
@@ -320,46 +320,37 @@ class AmbitUSB:
         return data[1:9]
 
     def gps_orbit_write(self, data: bytes, force: bool = False) -> dict:
-        """Write assisted GPS orbit data to Ambit PMEM if it is newer."""
-        from ambit_gpx.gps_orbit import header_from_orbit_data
+        """Write only a complete legacy orbit file in the mapped GPS area."""
+        from ambit_gpx.gps_orbit import header_from_orbit_data, validate_orbit_data
+
+        validate_orbit_data(data)
+        mem = self.get_memory_map()
+        area = mem.get("GpsSGEE")
+        if area is None or area.addr != GPS_ORBIT_START:
+            raise RuntimeError("Missing or unsupported GPS memory map")
+        blob = struct.pack("<I", len(data)) + data
+        if len(blob) > area.size or any(
+            a is not area and a.addr < area.addr + len(blob) and a.addr + a.size > area.addr
+            for a in mem.values()
+        ):
+            raise RuntimeError("GPS data does not fit in the mapped GPS area")
 
         expected_header = header_from_orbit_data(data)
-        self._drain_stale_packets()
-        self._ack(CMD_WRITE_START)
-
         current_header = self.gps_orbit_header_read()
         if current_header == expected_header and not force:
             return {"status": "up_to_date", "bytes": len(data), "header": current_header.hex()}
 
-        length_header = struct.pack("<I", len(data))
-        offset = 0
-        address = GPS_ORBIT_START
+        self._ack(CMD_WRITE_START)
+        for offset in range(0, len(blob), GPS_ORBIT_CHUNK_SIZE):
+            chunk = blob[offset:offset + GPS_ORBIT_CHUNK_SIZE]
+            self._ack(CMD_DATA_WRITE, struct.pack("<II", area.addr + offset, len(chunk)) + chunk)
 
-        first_data_len = min(len(data), GPS_ORBIT_CHUNK_SIZE - len(length_header))
-        first_chunk = length_header + data[:first_data_len]
-        last_chunk_len = len(first_chunk)
-        self._gps_orbit_write_chunk(address, first_chunk)
-        offset += first_data_len
-        address += GPS_ORBIT_CHUNK_SIZE
-
-        while offset < len(data):
-            chunk = data[offset:offset + GPS_ORBIT_CHUNK_SIZE]
-            last_chunk_len = len(chunk)
-            self._gps_orbit_write_chunk(address, chunk)
-            offset += len(chunk)
-            address += len(chunk)
-
-        digest = hashlib.sha256(length_header + data).hexdigest().upper().encode("ascii")
-        tail = struct.pack("<II", GPS_ORBIT_START, last_chunk_len) + digest
-        self._ack(CMD_DATA_TAIL, tail)
-        if self.read_flash(GPS_ORBIT_START, len(data) + 4) != length_header + data:
+        # The GPS commit uses the last chunk length and digest, unlike routes.
+        digest = hashlib.sha256(blob).hexdigest().upper().encode("ascii")
+        self._ack(CMD_DATA_TAIL, struct.pack("<II", area.addr, len(chunk)) + digest)
+        if self.read_flash(area.addr, len(blob)) != blob:
             raise RuntimeError("GPS orbit write verification failed")
-
         return {"status": "updated", "bytes": len(data), "header": expected_header.hex()}
-
-    def _gps_orbit_write_chunk(self, address: int, chunk: bytes) -> None:
-        payload = struct.pack("<II", address, len(chunk)) + chunk
-        self._ack(CMD_DATA_WRITE, payload)
 
     def waypoint_count(self) -> int:
         """Get the number of user waypoints (POIs) stored on the watch."""
