@@ -7,6 +7,7 @@ Requires SDSApplicationServer (from Suuntolink) running on macOS.
 from __future__ import annotations
 
 import json
+import math
 import os
 
 from ambit_gpx.backend import AmbitBackend, DeviceInfo, RouteHeader, RoutePoint
@@ -62,7 +63,7 @@ class SDSBackend:
     def get_device_info(self) -> DeviceInfo:
         return DeviceInfo(serial=self._serial or "", model="Ambit3 Peak", firmware=self._firmware)
 
-    def list_routes(self) -> list[RouteHeader]:
+    def _route_ids(self) -> list[int]:
         import time
         for attempt in range(3):
             resp = self._client.get_route_list(self._serial)
@@ -77,40 +78,64 @@ class SDSBackend:
                     "Quit and reopen Suuntolink to reset the connection, then retry."
                 )
             raise RuntimeError(f"Failed to list routes (status {resp.get('Status')})")
-        ids = (resp.get("Body") or {}).get("Content", {}).get("ids") or []
+        body = resp.get("Body")
+        content = body.get("Content") if isinstance(body, dict) else None
+        ids = content.get("ids") if isinstance(content, dict) else None
+        if (not isinstance(ids, list) or any(type(i) is not int or i < 1 for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise RuntimeError("SDS returned an invalid route list")
+        return ids
+
+    def list_routes(self) -> list[RouteHeader]:
+        ids = self._route_ids()
         cache = _load_cache().get(self._serial, {})
         headers = []
         for rid in ids:
-            r = self._client.get_route(self._serial, rid)
-            pts = len((r.get("Body") or {}).get("RoutePoints") or []) if r.get("Status") == 200 else 0
-            name = cache.get(str(rid), "")
-            headers.append(RouteHeader(Id=rid, Name=name, RoutePointCount=pts))
+            header, points = self._read_route(rid)
+            name = header.get("Name") or cache.get(str(rid), "")
+            headers.append(RouteHeader(Id=rid, Name=name, RoutePointCount=len(points)))
         return headers
 
-    def get_route(self, route_id: int) -> list[RoutePoint]:
+    def _read_route(self, route_id: int) -> tuple[dict, list[RoutePoint]]:
         resp = self._client.get_route(self._serial, route_id)
         if resp.get("Status") != 200:
-            raise RuntimeError(f"Route {route_id} not found")
-        raw_points = (resp.get("Body") or {}).get("RoutePoints") or []
-        return [
-            RoutePoint(
-                Latitude=p.get("Latitude", p.get("latitude", 0.0)),
-                Longitude=p.get("Longitude", p.get("longitude", 0.0)),
+            raise RuntimeError(f"Route {route_id} not found (status {resp.get('Status')})")
+        body = resp.get("Body")
+        if not isinstance(body, dict):
+            raise RuntimeError(f"Missing SDS route {route_id}")
+        header = body.get("Header", {})
+        raw = body.get("RoutePoints")
+        if (not isinstance(header, dict) or not isinstance(raw, list) or not raw
+                or header.get("Id", route_id) != route_id
+                or header.get("RoutePointCount", len(raw)) != len(raw)):
+            raise RuntimeError(f"Incomplete SDS route {route_id}")
+
+        points = []
+        for p in raw:
+            if not isinstance(p, dict):
+                raise RuntimeError(f"Invalid point in route {route_id}")
+            point = RoutePoint(
+                Latitude=p.get("Latitude", p.get("latitude")),
+                Longitude=p.get("Longitude", p.get("longitude")),
                 Altitude=p.get("Altitude", p.get("altitude", 0.0)),
-                RelativeDistance=p.get("RelativeDistance", p.get("relativeDistance", 0.0)),
+                RelativeDistance=p.get("RelativeDistance", p.get("relativeDistance")),
                 Type=p.get("Type", p.get("type")),
                 Name=p.get("Name", p.get("name")),
             )
-            for p in raw_points
-        ]
+            if (not all(isinstance(point[k], (int, float)) and math.isfinite(point[k])
+                        for k in ("Latitude", "Longitude", "Altitude", "RelativeDistance"))
+                    or abs(point["Latitude"]) > 90 or abs(point["Longitude"]) > 180):
+                raise RuntimeError(f"Invalid point in route {route_id}")
+            points.append(point)
+        return header, points
+
+    def get_route(self, route_id: int) -> list[RoutePoint]:
+        return self._read_route(route_id)[1]
 
     def put_route(self, name: str, points: list[RoutePoint]) -> int:
         if len(name) > 50:
             raise RuntimeError("SDS route names must fit in 50 characters. Use --name.")
-        existing_ids = set(
-            (self._client.get_route_list(self._serial).get("Body") or {})
-            .get("Content", {}).get("ids") or []
-        )
+        existing_ids = set(self._route_ids())
         new_id = 1
         while new_id in existing_ids:
             new_id += 1
@@ -128,27 +153,29 @@ class SDSBackend:
         return new_id
 
     def delete_route(self, route_id: int) -> None:
-        existing_ids = set(
-            (self._client.get_route_list(self._serial).get("Body") or {})
-            .get("Content", {}).get("ids") or []
-        )
+        existing_ids = self._route_ids()
         if route_id not in existing_ids:
             raise RuntimeError(f"Route {route_id} not found on watch")
 
-        remaining_ids = sorted(i for i in existing_ids if i != route_id)
         remaining_routes = []
         cache = _load_cache()
         serial_cache = cache.setdefault(self._serial, {})
+        for rid in existing_ids:
+            if rid == route_id:
+                continue
+            header, points = self._read_route(rid)
+            # Legacy SDS may return only points. A name cache cannot recover
+            # the original activity or modification time of a survivor.
+            required = ("Id", "Name", "ActivityId", "Distance", "LastModifiedDate", "RoutePointCount")
+            if not all(header.get(key) is not None for key in required):
+                raise RuntimeError(
+                    f"SDS cannot preserve route {rid} metadata. Quit SuuntoLink and use --backend usb."
+                )
+            serial_cache[str(rid)] = header["Name"]
+            remaining_routes.append({"Header": header, "Data": {"RoutePoints": points}})
 
-        for rid in remaining_ids:
-            r = self._client.get_route(self._serial, rid)
-            if r.get("Status") != 200:
-                raise RuntimeError(f"Could not fetch route {rid} for delete")
-            points = (r.get("Body") or {}).get("RoutePoints") or []
-            name = serial_cache.get(str(rid), f"Route {rid}")
-            serial_cache[str(rid)] = name
-            remaining_routes.append(build_sds_payload(name, points, route_id=rid))
-
+        if self._route_ids() != existing_ids:
+            raise RuntimeError("SDS route list changed during deletion")
         resp = self._client.post_routes(self._serial, remaining_routes)
         if resp.get("Status") != 200:
             raise RuntimeError(f"Delete failed (status {resp.get('Status')})")

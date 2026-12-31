@@ -105,6 +105,45 @@ class TestListRoutes:
         assert result == []
 
 
+class TestRouteWrites:
+    @pytest.mark.parametrize("reply", [
+        {"Status": 409}, {"Status": 200, "Body": {}},
+        {"Status": 200, "Body": {"Content": {"ids": [1, 1]}}},
+    ])
+    def test_unknown_list_blocks_upload(self, reply):
+        client = MagicMock()
+        client.get_route_list.return_value = reply
+        with patch("time.sleep"), pytest.raises(RuntimeError):
+            _make_backend(client).put_route("Test", [])
+        client.put_route.assert_not_called()
+
+    @pytest.mark.parametrize("body", [
+        None, {}, {"RoutePoints": []}, {"RoutePoints": [{}]},
+        {"RoutePoints": [{"latitude": 0, "longitude": 0, "relativeDistance": 1}]},
+    ])
+    def test_never_guess_survivor_data(self, body):
+        client = MagicMock()
+        client.get_route_list.return_value = {"Status": 200, "Body": {"Content": {"ids": [1, 2]}}}
+        client.get_route.return_value = {"Status": 200, "Body": body}
+        with patch("ambit_gpx.backend_sds._load_cache", return_value={}), pytest.raises(RuntimeError):
+            _make_backend(client).delete_route(1)
+        client.post_routes.assert_not_called()
+
+    def test_keep_original_header_and_normalize_points(self):
+        client = MagicMock()
+        client.get_route_list.return_value = {"Status": 200, "Body": {"Content": {"ids": [1, 2]}}}
+        header = dict(Id=2, Name="Keep", ActivityId=4, Distance=25, LastModifiedDate=999,
+                      RoutePointCount=2, Extra="kept")
+        pts = [dict(latitude=1, longitude=2 + i / 1000, relativeDistance=i) for i in (0, 1)]
+        client.get_route.return_value = {"Status": 200, "Body": {"Header": header, "RoutePoints": pts}}
+        client.post_routes.return_value = {"Status": 200}
+        with patch("ambit_gpx.backend_sds._load_cache", return_value={}), patch("ambit_gpx.backend_sds._save_cache"):
+            _make_backend(client).delete_route(1)
+        survivor, = client.post_routes.call_args.args[1]
+        assert survivor["Header"] == header
+        assert survivor["Data"]["RoutePoints"][0]["Latitude"] == 1
+
+
 class TestGetDeviceInfo:
     def test_returns_all_fields(self):
         client = MagicMock()
