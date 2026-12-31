@@ -12,7 +12,7 @@ from ambit_gpx.backend_usb import USBBackend
 from ambit_gpx.cli import cli
 from ambit_gpx.poi_format import Poi, decode_poi_payload, encode_finalize_payload, encode_poi_payload
 from ambit_gpx.route_format import Route, RoutePoint, encode_routes
-from tests.test_e2e import TEST_GPX, temporary_route
+from tests.test_e2e import TEST_GPX, check_waypoint_snapshot, temporary_route
 from tests.test_gps_orbit import orbit
 
 
@@ -210,17 +210,24 @@ def test_temporary_route_refuses_ambiguous_cleanup(watch, change, monkeypatch):
 def test_waypoints_cli_roundtrip_restores_populated_watch(watch, tmp_path):
     device = watch._usb
     original = device.pois.copy()
+    assert [p["Name"] for p in check_waypoint_snapshot(watch)] == ["Summit", "Shelter"]
     saved = tmp_path / "saved.gpx"
     command("waypoints", saved)
     exported = gpxpy.parse(saved.read_text()).waypoints
     assert [p.type for p in exported] == ["suunto:nsp:5", "suunto:nsp:12"]
     watch.connect()
     watch.put_waypoints([])
-    assert watch.get_waypoints() == []
+    assert check_waypoint_snapshot(watch) == []
     command("import-waypoints", saved)
     assert device.pois == original
     assert device.commits == ["POIs", "POIs"]
     assert not list((tmp_path / ".ambit-gpx").glob("recovery-*"))
+
+
+def test_empty_snapshot_cannot_hide_populated_watch(watch, monkeypatch):
+    monkeypatch.setattr(watch, "get_waypoints", lambda: [])
+    with pytest.raises(AssertionError):
+        check_waypoint_snapshot(watch)
 
 
 @pytest.mark.parametrize("phase", [

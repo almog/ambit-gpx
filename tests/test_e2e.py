@@ -162,27 +162,27 @@ class TestImportDeleteRoundtrip:
             assert abs(exported[3]["Longitude"] - 34.7900) < 0.001
 
 
+def check_waypoint_snapshot(backend):
+    from ambit_gpx.poi_format import MAX_POIS
+
+    waypoints = backend.get_waypoints()
+    assert isinstance(waypoints, list)
+    assert len(waypoints) <= MAX_POIS
+    if hasattr(backend, "_usb"):
+        assert len(waypoints) == backend._usb.waypoint_count()
+    else:
+        assert len(waypoints) == len(backend.get_waypoints())
+    for wp in waypoints:
+        assert {"Latitude", "Longitude", "Name"} <= wp.keys()
+        assert -90 <= wp["Latitude"] <= 90
+        assert -180 <= wp["Longitude"] <= 180
+        assert wp["Name"]
+    return waypoints
+
+
 class TestWaypoints:
-    def test_returns_list(self, backend):
-        waypoints = backend.get_waypoints()
-        assert isinstance(waypoints, list)
-
-    def test_waypoints_have_required_fields(self, backend):
-        for wp in backend.get_waypoints():
-            assert "Latitude" in wp
-            assert "Longitude" in wp
-            assert "Name" in wp
-
-    def test_waypoint_coordinates_valid(self, backend):
-        waypoints = backend.get_waypoints()
-        for wp in waypoints:
-            assert -90 <= wp["Latitude"] <= 90
-            assert -180 <= wp["Longitude"] <= 180
-
-    def test_waypoint_names_not_empty(self, backend):
-        waypoints = backend.get_waypoints()
-        for wp in waypoints:
-            assert wp["Name"], f"Waypoint at {wp['Latitude']},{wp['Longitude']} has empty name"
+    def test_waypoint_snapshot(self, backend):
+        check_waypoint_snapshot(backend)
 
     @pytest.mark.usefixtures("allow_writes")
     def test_roundtrip(self, backend):
@@ -193,7 +193,7 @@ class TestWaypoints:
         test_wp = [{"Name": "E2E_TestPOI", "Latitude": 59.3293, "Longitude": 18.0686}]
         try:
             backend.put_waypoints(test_wp)
-            result = backend.get_waypoints()
+            result = check_waypoint_snapshot(backend)
             assert len(result) == 1
             if hasattr(backend, "_client"):
                 # SDS LegacyPOI API auto-assigns names from the creation timestamp;
