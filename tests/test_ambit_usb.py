@@ -86,6 +86,22 @@ def test_route_write_requires_readback():
         u.write_flash(10, b"abc")
 
 
+def test_flash_read_retries_a_lost_frame_only_up_to_limit():
+    u = fake_usb()
+    data = bytes.fromhex("0a00000002000000abcd")
+    u.send_command.side_effect = [RuntimeError("lost frame"), (usb.CMD_LOG_READ, 10, data)]
+    assert u.read_flash(10, 2) == bytes.fromhex("abcd")
+    u.send_command.reset_mock()
+    u.send_command.side_effect = RuntimeError("still failing")
+    with pytest.raises(RuntimeError, match="still failing"):
+        u.read_flash(10, 2)
+    assert u.send_command.call_count == 3
+
+
+def test_packet_checksum_reference():
+    assert usb.crc16_ccitt_false(b"123456789") == 0x29B1
+
+
 def test_failed_poi_initialization_prevents_delete():
     u = fake_usb()
     with pytest.raises(RuntimeError, match="count"):

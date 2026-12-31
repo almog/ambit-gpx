@@ -13,6 +13,7 @@ Derived from proven POC 4/5 code.
 
 from __future__ import annotations
 
+import binascii
 import hashlib
 import math
 import struct
@@ -64,13 +65,7 @@ class DeviceInfo:
 
 
 def crc16_ccitt_false(data: bytes, init: int = 0xFFFF) -> int:
-    crc = init
-    for b in data:
-        crc ^= b << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else crc << 1
-            crc &= 0xFFFF
-    return crc
+    return binascii.crc_hqx(data, init)
 
 
 def _build_packets(cmd: int, data: bytes = b"", seq: int = 0,
@@ -255,37 +250,20 @@ class AmbitUSB:
             read_len = min(chunk_size, remaining)
             payload = struct.pack("<II", cur_addr, read_len)
 
-            chunk_data = None
             for attempt in range(max_retries):
-                if attempt > 0:
-                    self._drain_stale_packets()
+                if attempt:
                     time.sleep(0.05)
-
-                cmd_echo, sr, data = self.send_command(CMD_LOG_READ, payload)
-                if sr != 10:
-                    raise RuntimeError(f"Flash read failed at 0x{cur_addr:08x}: sr={sr}")
-                # Response: 8-byte echo header (addr_echo u32 + len_echo u32) + actual data
-                if len(data) < 8:
-                    continue  # Truncated response, retry
-                # Validate echo header matches our request
-                echo_addr, echo_len = struct.unpack_from("<II", data, 0)
-                if echo_addr != cur_addr or echo_len != read_len:
-                    # Stale response from a previous command — drain and retry
                     self._drain_stale_packets()
-                    continue
-                actual = data[8:]
-                if len(actual) == read_len:
-                    chunk_data = actual
+                try:
+                    data = self._ack(CMD_LOG_READ, payload)
+                    if len(data) != read_len + 8 or data[:8] != payload:
+                        raise RuntimeError("Flash read address or length mismatch")
+                    result += data[8:]
                     break
-                # Short read — retry
+                except RuntimeError as exc:
+                    if attempt == max_retries - 1:
+                        raise RuntimeError(f"Flash read failed at 0x{cur_addr:08x}: {exc}") from exc
 
-            if chunk_data is None:
-                raise RuntimeError(
-                    f"Flash read at 0x{cur_addr:08x}: expected {read_len} bytes, "
-                    f"got {len(data) - 8 if len(data) >= 8 else 0} after {max_retries} attempts"
-                )
-
-            result += chunk_data
             cur_addr += read_len
             remaining -= read_len
 
